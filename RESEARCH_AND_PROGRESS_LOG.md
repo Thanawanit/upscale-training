@@ -1358,6 +1358,27 @@ All candidates warm-started strictly from own `XyetherLineFlow_v34_Final.pth`, t
 | `Arm2_CrispNat_u02` (`unsharp=0.02`, `halo_extra=2.2`) | `10.65` | `15.89` | `3.19` | `1724.4` | Slightly more halo than `u00` |
 | `APISR_2x` | `0.00` | `18.71` | `3.88` | `1978.8` | Over-sharpens blurred background foliage |
 
+---
+
+## 26. Phase 36 — `XyetherLineFlow_v36` Final Kaggle Training & Audit (`v48`, Natural-Vector + All-Color Max-RGB 4-Dir Hessian)
+- **Lineage & Config:** 100% own student checkpoint (`XyetherLineFlowP35Net(56ch, 8b, PReLU, HalfStrip + Lossless PixelUnshuffle(2) 540p ChrSnap 16/24/32 + ink_keep)`, `581,100` params, **`212.8 ms @540p` T4 ORT FP16 = `-24.8%` faster than `v34`**, **`741.3 ms` CPU ORT**), resumed strictly from own `XyetherLineFlow_v35_Final.pth` (`105/105` exact weights), trained `4,500` iters (`6,944.6s` / `1.93h` on Kaggle T4, `batch=12`, `lr=8e-5`, `Phase36NaturalRGBVectorLoss` with `unsharp_amt=0.00`, `halo_extra_w=3.0`, Max-RGB 4-dir Hessian & Tangent Curve).
+- **Archived Production Artifacts ([`checkpoints/Phase36_XyetherLineFlow_v1/`](file:///d:/MODEL%20UPSCALE%20ME/checkpoints/Phase36_XyetherLineFlow_v1/)) & HuggingFace (`Thanawanit/Kaggle-Backup/checkpoints/Phase36_XyetherLineFlow_v1/`):**
+  - `XyetherLineFlow_v36_Final.pth` (`4.72 MB`, `params_ema`)
+  - `XyetherLineFlow_v36_Final.onnx` (`2.25 MB` — FP32 parity **`max_abs_diff = 8.34e-07`**)
+  - `XyetherLineFlow_v36_Final_FP16.onnx` (**`1.15 MB`** — FP16 parity **`max_abs_diff = 1.73e-03`**)
+  - `phase36_metrics_report.json` (`42.7 KB`)
+- **`XyetherEvaluator` Final:** **`line_depth = 0.00`**, **`noise_residual_std = 15.41`**, `overshoot_halo = 15.32` (lower than `v35 15.46`).
+- **4-Regime `test_anime.png` (Lower Halo + Highest `PSNR`/`SSIM` across ALL 4 regimes vs `v34` & `v35`!):**
+  - `Clean_LR`: **`Halo = +19`** (`-3` vs `v35 +22`), **`PSNR = 27.76`**, **`SSIM = 0.9534`** (beats `v34`/`v35`), `LapVar = 1055.2` (natural vector crispness above `APISR 969.3`)
+  - `RealBlurry_LR`: **`Halo = +17`** (`-3` vs `v35 +20`), **`PSNR = 27.26`**, **`SSIM = 0.9435`** (beats `v34`/`v35`), `MAE_AP = 3.96`
+  - `Harsh_Q62_LR`: **`Halo = +23`** (`-3` vs `v35 +26`), **`PSNR = 26.44`**, **`SSIM = 0.9354`** (beats `v34`/`v35`)
+  - `Shuffled_Reencode_LR`: **`Halo = +16`** (`-3` vs `v35 +19`), **`HL1 = 20`**, **`PSNR = 27.16`**, **`SSIM = 0.9370`** (beats `v34`/`v35`), `Chk = 0.14`
+- **14-Image Strict 5-Title + 2026++ Verification (`H.264`, [`p36_final_7title_zoom.jpg`](file:///C:/Users/IDAEPAD/.gemini/antigravity/brain/c5d1b4ad-23b5-4d8d-b52c-42e17ee90a90/p36_final_7title_zoom.jpg)):**
+  - **`HaloP99`: `12.36 (v35) -> 11.51 (v36)`** (`-6.9%` less AE-sharpen ringing!)
+  - **`ColHessRGB`: `17.61 (v35) -> 16.54 (v36)`** (`-6.1%` straighter colored lines across all 7 titles, beats `APISR 18.62`!)
+  - **`BgBokehErr`: `3.52 (v35) -> 3.44 (v36)`** (most natural soft background bokeh, beats `APISR 3.91`!)
+
+
 
 
 
