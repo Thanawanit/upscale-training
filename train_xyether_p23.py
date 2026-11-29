@@ -20,6 +20,7 @@ if ROOT_DIR not in sys.path:
 from archs.xyether_lineflow import (
     XyetherLineFlowChrDeblockNet,
     XyetherLineFlowChrSnapNet,
+    XyetherLineFlowMSNet,
     XyetherLineFlowNet,
     XyetherLineFlowP35Net,
 )
@@ -45,6 +46,7 @@ from losses.xyether_losses import (
     Phase34ChrSnapLoss,
     Phase35SharpColoredVectorLoss,
     Phase36NaturalRGBVectorLoss,
+    Phase37CleanInkGANLoss,
     VGGPerceptualLoss,
 )
 
@@ -164,6 +166,8 @@ def save_checkpoint(model, ema, args, step: int, tag: str) -> str:
     pth_path = os.path.join(args.output_dir, f"{args.model_prefix}_{tag}.pth")
     if args.arch == "rephybrid":
         arch_name = "XyetherRepHybridNet"
+    elif args.arch == "lineflow_ms":
+        arch_name = "XyetherLineFlowMSNet"
     elif args.arch == "lineflow_p35":
         arch_name = "XyetherLineFlowP35Net"
     elif args.arch == "lineflow_chrsnap":
@@ -224,6 +228,7 @@ def train_p23(args) -> None:
     is_p31 = args.loss_version >= 31
     is_p32 = args.loss_version >= 32
     is_p33 = args.loss_version >= 33
+    is_p37 = args.loss_version >= 37
     print(f"Phase {args.loss_version} Training | arch={args.arch} | device={device} | scratch_init={not resuming}")
     if device.type == "cuda":
         torch.backends.cudnn.benchmark = True
@@ -258,6 +263,14 @@ def train_p23(args) -> None:
 
     if args.arch == "rephybrid":
         model = XyetherRepHybridNet(
+            num_in_ch=3,
+            num_out_ch=3,
+            num_feat=args.num_feat,
+            num_blocks=args.num_blocks,
+            upscale=2,
+        ).to(device)
+    elif args.arch == "lineflow_ms":
+        model = XyetherLineFlowMSNet(
             num_in_ch=3,
             num_out_ch=3,
             num_feat=args.num_feat,
@@ -302,7 +315,17 @@ def train_p23(args) -> None:
         ckpt = torch.load(args.resume_path, map_location=device)
         sd = ckpt.get("params_ema", ckpt.get("params", ckpt))
         clean_sd = {k.replace("module.", ""): v.float() for k, v in sd.items()}
-        if args.arch == "lineflow_p35":
+        if args.arch == "lineflow_ms":
+            # Load 100% of own v36 P35Net weights; train new zero-init MS branch with differential LR
+            msd = model.state_dict()
+            compat_sd = {k: v for k, v in clean_sd.items() if k in msd and msd[k].shape == v.shape}
+            missing, unexpected = model.load_state_dict(compat_sd, strict=False)
+            new_head_keys = set(missing)
+            print(
+                f"Resumed own v36 weights into MSNet: {args.resume_path} "
+                f"(loaded={len(compat_sd)}/{len(msd)}, new_ms_tensors={len(missing)}, unexp={len(unexpected)})"
+            )
+        elif args.arch == "lineflow_p35":
             # Load all matching 8B 56ch backbone weights from own v34.pth; train fresh PUChr16 head with 5x LR
             msd = model.state_dict()
             compat_sd = {k: v for k, v in clean_sd.items() if k in msd and msd[k].shape == v.shape}
@@ -359,7 +382,9 @@ def train_p23(args) -> None:
         freq_micro_rescue=(args.loss_version == 27 or args.loss_version == 28),
         unclipped=is_p29,
     ).to(device)
-    if args.loss_version >= 36:
+    if args.loss_version >= 37:
+        criterion = Phase37CleanInkGANLoss().to(device)
+    elif args.loss_version >= 36:
         criterion = Phase36NaturalRGBVectorLoss().to(device)
     elif args.loss_version >= 35:
         criterion = Phase35SharpColoredVectorLoss().to(device)
@@ -394,19 +419,20 @@ def train_p23(args) -> None:
         if (is_p29 and args.lpips_weight > 0.0)
         else None
     )
-    disc = PatchVectorDiscriminator(nf=48).to(device) if (is_p29 and args.gan_weight > 0.0) else None
+    disc = PatchVectorDiscriminator(nf=(64 if is_p37 else 48)).to(device) if (is_p29 and args.gan_weight > 0.0) else None
 
     if new_head_keys:
         base_params = [p for n, p in model.named_parameters() if n not in new_head_keys]
         head_params = [p for n, p in model.named_parameters() if n in new_head_keys]
+        head_mult = 3.0 if args.arch == "lineflow_ms" else 5.0
         optimizer = torch.optim.AdamW(
             [
                 {"params": base_params, "lr": args.lr_g},
-                {"params": head_params, "lr": args.lr_g * 5.0},
+                {"params": head_params, "lr": args.lr_g * head_mult},
             ],
             weight_decay=1e-4,
         )
-        print(f"Differential LR active: backbone={args.lr_g:.2e} | new_chr_head={args.lr_g * 5.0:.2e}")
+        print(f"Differential LR active: backbone={args.lr_g:.2e} | new_branch={args.lr_g * head_mult:.2e}")
     else:
         optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr_g, weight_decay=1e-4)
     scheduler = torch.optim.lr_scheduler.LambdaLR(
@@ -462,10 +488,13 @@ def train_p23(args) -> None:
                     pred_det = model(lr_b)
             d_real = disc(tar_b.float())
             d_fake = disc(pred_det.float())
-            loss_d = 0.5 * (
-                F.relu(1.0 - (d_real - d_fake.mean())).mean()
-                + F.relu(1.0 + (d_fake - d_real.mean())).mean()
-            )
+            if is_p37:
+                loss_d = 0.5 * ((d_real - 1.0) ** 2).mean() + 0.5 * (d_fake ** 2).mean()
+            else:
+                loss_d = 0.5 * (
+                    F.relu(1.0 - (d_real - d_fake.mean())).mean()
+                    + F.relu(1.0 + (d_fake - d_real.mean())).mean()
+                )
             opt_d.zero_grad(set_to_none=True)
             loss_d.backward()
             torch.nn.utils.clip_grad_norm_(disc.parameters(), 1.0)
@@ -515,12 +544,15 @@ def train_p23(args) -> None:
                 loss = loss + l_vgg
                 metrics["l_vgg"] = l_vgg.item()
             if disc is not None:
-                d_r_g = disc(tar_b.float()).detach()
                 d_f_g = disc(pred_f)
-                l_gan = args.gan_weight * 0.5 * (
-                    F.relu(1.0 + (d_r_g - d_f_g.mean())).mean()
-                    + F.relu(1.0 - (d_f_g - d_r_g.mean())).mean()
-                )
+                if is_p37:
+                    l_gan = args.gan_weight * 0.5 * ((d_f_g - 1.0) ** 2).mean()
+                else:
+                    d_r_g = disc(tar_b.float()).detach()
+                    l_gan = args.gan_weight * 0.5 * (
+                        F.relu(1.0 + (d_r_g - d_f_g.mean())).mean()
+                        + F.relu(1.0 - (d_f_g - d_r_g.mean())).mean()
+                    )
                 loss = loss + l_gan
                 metrics["l_gan"] = l_gan.item()
                 if loss_d_val is not None:
@@ -570,7 +602,7 @@ if __name__ == "__main__":
         "--arch",
         type=str,
         default="lineflow",
-        choices=["lineflow", "lineflow_chrdeblock", "lineflow_chrsnap", "lineflow_p35", "rephybrid"],
+        choices=["lineflow", "lineflow_chrdeblock", "lineflow_chrsnap", "lineflow_p35", "lineflow_ms", "rephybrid"],
     )
     parser.add_argument("--resume_path", type=str, default="")
     parser.add_argument("--resume_url", type=str, default="")

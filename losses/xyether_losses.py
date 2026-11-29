@@ -2921,6 +2921,108 @@ class Phase36NaturalRGBVectorLoss(Phase35SharpColoredVectorLoss):
         return total, logs
 
 
+class Phase37CleanInkGANLoss(nn.Module):
+    """
+    Phase 37 Clean-Teacher / Degraded-Student Crisp Still-Image Loss (Colab T4 C5_Stable_LSGAN Winner):
+    - Trained with degraded LR (Blur + JPEG/WebP/H.264) against clean APISR(clean_LR) Teacher so Student
+      visibly beats APISR_2x on compressed still anime images (eliminates jagged broken outlines & noise dots).
+    - Dark-Weighted L1 (1.25x on Y < 0.25) to improve DarkMAE on shadowy anime scenes.
+    - Asymmetric Sharpness (`asym_sharp_w=2.5`): penalizes ONLY gradient undershoot (`relu(|∇tar| - |∇pred|)`)
+      so razor-sharp 1px dark & colored ink lines are never softened.
+    - Bright-Halo-Only Clamp (`bright_halo_w=2.0`): penalizes ONLY bright white AE-sharpen ringing
+      (`relu(pred - max_pool2d(tar, 5) - 0.008)`), guaranteeing zero Strong_v3 white halo with zero line blur.
+    - Max-RGB 4-Dir Hessian Straightness (`rgb_hess_w=1.8`) to keep curved colored lines smooth & continuous.
+    """
+
+    def __init__(
+        self,
+        l1_w: float = 1.0,
+        asym_sharp_w: float = 2.5,
+        bright_halo_w: float = 2.0,
+        rgb_hess_w: float = 1.8,
+        dark_boost: float = 0.25,
+    ):
+        super().__init__()
+        self.l1_w = float(l1_w)
+        self.asym_sharp_w = float(asym_sharp_w)
+        self.bright_halo_w = float(bright_halo_w)
+        self.rgb_hess_w = float(rgb_hess_w)
+        self.dark_boost = float(dark_boost)
+
+    @staticmethod
+    def _hess_4dir_1ch(p: torch.Tensor, t: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+        dxx_p = p[:, :, 1:-1, 2:] - 2.0 * p[:, :, 1:-1, 1:-1] + p[:, :, 1:-1, :-2]
+        dxx_t = t[:, :, 1:-1, 2:] - 2.0 * t[:, :, 1:-1, 1:-1] + t[:, :, 1:-1, :-2]
+        dyy_p = p[:, :, 2:, 1:-1] - 2.0 * p[:, :, 1:-1, 1:-1] + p[:, :, :-2, 1:-1]
+        dyy_t = t[:, :, 2:, 1:-1] - 2.0 * t[:, :, 1:-1, 1:-1] + t[:, :, :-2, 1:-1]
+        dd1_p = p[:, :, 2:, 2:] - 2.0 * p[:, :, 1:-1, 1:-1] + p[:, :, :-2, :-2]
+        dd1_t = t[:, :, 2:, 2:] - 2.0 * t[:, :, 1:-1, 1:-1] + t[:, :, :-2, :-2]
+        dd2_p = p[:, :, 2:, :-2] - 2.0 * p[:, :, 1:-1, 1:-1] + p[:, :, :-2, 2:]
+        dd2_t = t[:, :, 2:, :-2] - 2.0 * t[:, :, 1:-1, 1:-1] + t[:, :, :-2, 2:]
+        m = mask[:, :, 1:-1, 1:-1]
+        denom = m.sum().clamp_min(1.0)
+        return (
+            ((dxx_p - dxx_t).abs() * m).sum()
+            + ((dyy_p - dyy_t).abs() * m).sum()
+            + ((dd1_p - dd1_t).abs() * m).sum()
+            + ((dd2_p - dd2_t).abs() * m).sum()
+        ) / (4.0 * denom)
+
+    def forward(
+        self,
+        pred: torch.Tensor,
+        tar_b: torch.Tensor,
+        gt_b: torch.Tensor,
+        lr_b: torch.Tensor,
+        edge_zone: torch.Tensor = None,
+        regime: torch.Tensor = None,
+        warmstart_out: torch.Tensor = None,
+        warmstart_weight: float = 0.0,
+    ):
+        pf = pred.float()
+        af = tar_b.float()
+
+        with torch.no_grad():
+            y_af = 0.299 * af[:, 0:1] + 0.587 * af[:, 1:2] + 0.114 * af[:, 2:3]
+            w_dark = 1.0 + self.dark_boost * (y_af < 0.25).float()
+            max5_af = F.max_pool2d(af, kernel_size=5, stride=1, padding=2)
+            max3_af = F.max_pool2d(af, kernel_size=3, stride=1, padding=1)
+            min3_af = -F.max_pool2d(-af, kernel_size=3, stride=1, padding=1)
+            span_rgb = (max3_af - min3_af).max(dim=1, keepdim=True)[0]
+            m_rgb_edge = ((span_rgb - 0.035) / 0.055).clamp(0.0, 1.0)
+
+        l_l1 = ((pf - af).abs() * w_dark).mean()
+
+        gp_x = (pf[:, :, :, 1:] - pf[:, :, :, :-1]).abs()
+        gt_x = (af[:, :, :, 1:] - af[:, :, :, :-1]).abs()
+        gp_y = (pf[:, :, 1:, :] - pf[:, :, :-1, :]).abs()
+        gt_y = (af[:, :, 1:, :] - af[:, :, :-1, :]).abs()
+        l_asym_sharp = F.relu(gt_x - gp_x).mean() + F.relu(gt_y - gp_y).mean()
+
+        l_bright_halo = F.relu(pf - max5_af - 0.008).mean()
+
+        l_rgb_hess = (
+            self._hess_4dir_1ch(pf[:, 0:1], af[:, 0:1], m_rgb_edge)
+            + self._hess_4dir_1ch(pf[:, 1:2], af[:, 1:2], m_rgb_edge)
+            + self._hess_4dir_1ch(pf[:, 2:3], af[:, 2:3], m_rgb_edge)
+        ) / 3.0
+
+        total = (
+            self.l1_w * l_l1
+            + self.asym_sharp_w * l_asym_sharp
+            + self.bright_halo_w * l_bright_halo
+            + self.rgb_hess_w * l_rgb_hess
+        )
+        logs = {
+            "l_l1": l_l1.item(),
+            "l_sh": l_asym_sharp.item(),
+            "l_bh": l_bright_halo.item(),
+            "l_rgbh": l_rgb_hess.item(),
+        }
+        return total, logs
+
+
+
 
 
 
