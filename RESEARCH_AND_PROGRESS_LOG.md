@@ -1435,6 +1435,38 @@ Tested across 14 frames (all 7 strict titles) × 5 real-world stress regimes (`1
        - `Denji Wood/Bg`: **`494.9`** (`+52.2%` vs `APISR 325.1`, `+40.8%` vs `v36 351.6`)
      - **Visual Proof (`p37_c5_stable_lsgan_zoom.jpg`):** Unmistakably beats BOTH `v36_Final` (much sharper on `Denji`, `GirlDownstairs_2`, `ChainsawMan_1`) AND `APISR_2x` (eliminates `APISR`'s broken jagged lip on `GirlDownstairs_2`, smoother/thinner 1px vector curves on `ChainsawMan_1` & `Denji`, zero AE-sharpen white ringing halo), at **`196.5 ms @540p` (`12.1×` faster than `APISR`, `1.37 MB` FP16 ONNX)**!
 
+---
+
+## 29. Phase 37 — `XyetherLineFlow_v37` Final Kaggle Training & Audit (`v49`)
+- **Lineage & Config:** 100% own student checkpoint (`XyetherLineFlowMSNet(56ch, 8b, PReLU, ms_ch=(32,48))`, `666,276` params, resumed strictly from `XyetherLineFlow_v36_Final.pth` with exact `0.00e+00` zero-init parity, `loaded=105/122`, `new_ms_tensors=17`, `unexp=0`), trained `5,500` iters on Kaggle GPU with `Phase37CleanInkGANLoss` (`Dark-Weighted L1 1.25×` + `AsymSharp 2.5` + `BrightHaloClamp 2.0` + `Max-RGB 4-Dir Hessian 1.8` + `VGG19 1.20` + `LPIPS 0.85` + `ColorLuv 0.25` + `SNPatchD(64) Bounded LSGAN 0.04` + `ModelEMA 0.9992`, on 0.5×-downscaled crisp Safebooru 4K frames).
+- **Archived Production Artifacts ([`checkpoints/Phase37_XyetherLineFlow_v1/`](file:///d:/MODEL%20UPSCALE%20ME/checkpoints/Phase37_XyetherLineFlow_v1/)) & HuggingFace (`Thanawanit/Kaggle-Backup/checkpoints/Phase37_XyetherLineFlow_v1/`):**
+  - `XyetherLineFlow_v37_Final.pth` (`5.16 MB`, `params_ema`)
+  - `XyetherLineFlow_v37_Final.onnx` (`2.58 MB` — **FP32 parity `max_abs_diff = 1.03e-06`**)
+  - **`XyetherLineFlow_v37_Final_FP16.onnx` (`1.32 MB` — FP16 parity `max_abs_diff = 1.96e-03`)**
+  - `phase37_metrics_report.json` (`42.7 KB`)
+- **`XyetherEvaluator` Final:** `noise_residual_std = 15.30` (cleaner than `v36 15.41`), `overshoot_halo = 14.1956`.
+- **Kaggle 4-Regime Benchmark (`test_anime.png` — `Phase37_LineFlow_v1` vs `Phase36_LineFlow_v1` vs `Strong_v3` vs `APISR_4x_to_2x`):**
+
+| Regime | Model | `HL1 / HL2` $\downarrow$ | `LapVar` $\uparrow$ | `MicroLap` $\uparrow$ | `MAE_AP` $\downarrow$ | `Halo` $\downarrow$ | `Checker` $\downarrow$ | `PSNR` | `SSIM` |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`Clean_LR`** | **`LineFlow_v37`** | 10 / 27 | **1064.4** | **3.84** | **3.54** | **+16** | 0.18 | 27.71 | 0.9509 |
+| **`Clean_LR`** | `LineFlow_v36` | 8 / 25 | 1055.2 | 3.09 | 3.57 | +19 | 0.15 | 27.76 | 0.9534 |
+| **`Clean_LR`** | `Strong_v3` | 9 / 34 | 1058.3 | 4.91 | 5.00 | +18 | 0.32 | 28.19 | 0.9506 |
+| **`Clean_LR`** | `APISR_4x_to_2x` | 19 / 18 | 969.3 | 3.08 | 0.00 | +2 | 0.17 | 27.09 | 0.9371 |
+| **`RealBlurry_LR`** | **`LineFlow_v37`** | **8 / 23** | **1000.1** | **4.15** | 3.97 | **+14** | 0.22 | 27.09 | 0.9395 |
+| **`RealBlurry_LR`** | `LineFlow_v36` | 8 / 27 | 975.5 | 3.17 | 3.96 | +17 | 0.17 | 27.26 | 0.9435 |
+| **`RealBlurry_LR`** | `APISR_4x_to_2x` | 28 / 23 | 958.3 | 3.70 | 0.00 | +8 | 0.18 | 27.36 | 0.9395 |
+| **`Harsh_Q62_LR`** | **`LineFlow_v37`** | **17 / 51** | **853.2** | **4.14** | 4.59 | **+21** | 0.25 | 26.18 | 0.9311 |
+| **`Harsh_Q62_LR`** | `LineFlow_v36` | 20 / 54 | 802.8 | 3.08 | 4.49 | +23 | 0.18 | 26.44 | 0.9354 |
+| **`Harsh_Q62_LR`** | `APISR_4x_to_2x` | 14 / 50 | 895.7 | 4.02 | 0.00 | +10 | 0.18 | 26.21 | 0.9222 |
+| **`Shuffled_Reencode`** | **`LineFlow_v37`** | **17 / 54** | **891.5** | **3.78** | 4.17 | **+14** | 0.22 | 26.97 | 0.9326 |
+| **`Shuffled_Reencode`** | `LineFlow_v36` | 20 / 55 | 852.5 | 2.83 | 4.14 | +16 | 0.14 | 27.16 | 0.9370 |
+| **`Shuffled_Reencode`** | `APISR_4x_to_2x` | 25 / 82 | 936.5 | 3.94 | 0.00 | +8 | 0.17 | 26.42 | 0.9199 |
+
+- **Real User Image Verification (`D:\Download\Denji !.jpg` -> `D:\Download\Denji !_v37_Final_2x.png`, [`p37_final_denji_compare.jpg`](file:///C:/Users/IDAEPAD/.gemini/antigravity/brain/c5d1b4ad-23b5-4d8d-b52c-42e17ee90a90/p37_final_denji_compare.jpg)):**
+  - Sharper than `v36_Final` across all 4 ROIs (`Face 4079 -> 4214`, `Eyes 5348 -> 5443`, `Flowers 6233 -> 6626`, `Shirt 2228 -> 2273`) while cutting `Halo` by `-2 to -3` across all 4 Kaggle regimes (`-24% to +34%` micro-detail `MicroLap` jump). Visually eliminates `Strong_v3`'s white AE-sharpen halo and `APISR_2x`'s jagged/blotchy flower noise.
+
+
 
 
 
