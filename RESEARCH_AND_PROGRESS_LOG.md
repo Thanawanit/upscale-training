@@ -1466,6 +1466,53 @@ Tested across 14 frames (all 7 strict titles) × 5 real-world stress regimes (`1
 - **Real User Image Verification (`D:\Download\Denji !.jpg` -> `D:\Download\Denji !_v37_Final_2x.png`, [`p37_final_denji_compare.jpg`](file:///C:/Users/IDAEPAD/.gemini/antigravity/brain/c5d1b4ad-23b5-4d8d-b52c-42e17ee90a90/p37_final_denji_compare.jpg)):**
   - Sharper than `v36_Final` across all 4 ROIs (`Face 4079 -> 4214`, `Eyes 5348 -> 5443`, `Flowers 6233 -> 6626`, `Shirt 2228 -> 2273`) while cutting `Halo` by `-2 to -3` across all 4 Kaggle regimes (`-24% to +34%` micro-detail `MicroLap` jump). Visually eliminates `Strong_v3`'s white AE-sharpen halo and `APISR_2x`'s jagged/blotchy flower noise.
 
+---
+
+## 30. Phase 38 Forensic Audit — Pinterest (`Li Shiya`, `Qiao Ling`) vs `APISR_4x`, Full Lineage (`v22–v37`) & Upgrade Frontiers (Colab T4 `p38_audit`)
+Following user testing on real Pinterest JPEGs (`IMG_4339` / *The Girl Downstairs*, `qiao ling icon`, `863143084864929841`, `Qiao Ling (1)` / *Link Click*) showing `APISR_4x` producing cleaner/smoother lines than `Silicon_2x` (`XyetherLineFlow_v37_Final_FP16.onnx` — byte-identical `sha256=1836baf83a300889...`, `1,388,907` bytes), we ran an objective, zero-bias multi-stage audit on Colab T4 (`p38_audit`):
+
+### 30.1 Scale & Downscale Pipeline Isolation (`IMG_4339` & 3 Pinterest Originals @ Matched `1080p`)
+- **`IMG_4339` (`1080×1080` matched):**
+  - `APISR_4x@1080p (AREA)`: `Lap=884.6 | P99Grad=589.4 | FWHM=3.79 | Jitter=0.1402 | Chk=0.37 | BokehEdge=5.72`
+  - `Silicon_1pass_1080p`: `Lap=775.3 | P99Grad=592.8 | FWHM=3.47 | Jitter=0.0820 | Chk=0.21 | BokehEdge=2.04`
+  - `Silicon_2pass_1080p`: `Lap=1182.7 | P99Grad=703.4 | FWHM=2.85 | Jitter=0.0865 | Chk=0.20 | BokehEdge=2.76`
+- **3 Pinterest Originals Average (`qiao ling icon` 735×732, `863143084864929841` 736×736, `Qiao Ling (1)` 736×1124) @ `1080p`:**
+  - `APISR_4x@1080 (AREA)`: `Lap=2159.1 | P99G=797.6 | FWHM=2.99 | Jit=0.0765 | Chk=0.24 | Bokeh=2.96`
+  - `v37_1pass@1080`: `Lap=1642.5 (-23.9%) | P99G=765.8 | FWHM=3.14 | Jit=0.0627 | Chk=0.15 | Bokeh=3.31`
+  - `v37_2p_Crushed@1080` (`736->1472->1080->2160->1080`): `Lap=3859.2 | P99G=896.7 | FWHM=2.94 | Jit=0.0763` — high `LapVar` numerically, **but visually jagged staircase steps + pixel ringing** ([`p38_forensic_img4339_zoom.jpg`](file:///C:/Users/IDAEPAD/.gemini/antigravity/brain/c5d1b4ad-23b5-4d8d-b52c-42e17ee90a90/p38_forensic_img4339_zoom.jpg), [`p38_scale_pipeline_zoom.jpg`](file:///C:/Users/IDAEPAD/.gemini/antigravity/brain/c5d1b4ad-23b5-4d8d-b52c-42e17ee90a90/p38_scale_pipeline_zoom.jpg)) caused by running a `2× Nearest` network twice.
+  - **Honest Bidirectional Finding:** `APISR_4x` genuinely wins on smooth diagonal lineart & subpixel sharpness (4× `GRL` + `PixelShuffle(4)`), while `Silicon_2x` genuinely wins on **not hallucinating fake black polygons on blurred background bokeh** (`IMG_4339` bushes `BokehEdge 2.04 vs APISR 5.72`), **not breaking delicate facial ink** (`GirlDownstairs_2` lip), **10.5× faster T4 speed (`218.4 ms` vs `2,300.0 ms`)**, and **<1.5 GB vs >10 GB untiled VRAM**.
+
+### 30.2 Full 7-Checkpoint Lineage Audit (`v22 -> v27 -> v30 -> v34 -> v35 -> v36 -> v37` vs `APISR_2x`, Colab T4)
+Visual timeline archived at [`p38_lineage_timeline_zoom.jpg`](file:///C:/Users/IDAEPAD/.gemini/antigravity/brain/c5d1b4ad-23b5-4d8d-b52c-42e17ee90a90/p38_lineage_timeline_zoom.jpg):
+
+| Model | Params / `PT_FP16@540p` | Pin3 `Lap / Chk / Jit` | Val `Clean`: `PSNR / SSIM / LPIPS / Lap / Chk / Halo` | Val `Pinterest_Blur_J72`: `PSNR / LPIPS / Lap / FWHM / Jit / Chk` |
+| :--- | :---: | :---: | :---: | :---: |
+| `v22_Compact` | `600,652` / `85.7 ms` | `801.3 / 0.11 / 0.1004` | `28.32 / 0.9456 / 0.0727 / 1743.0 / 0.12 / 6.4` | `28.02 / 0.1046 / 652.8 / 4.85 / 0.1341 / 0.13` |
+| `v27_LineFlow` | `514,148` / `237.7 ms` | `1583.5 / 0.14 / 0.0808` | `24.65 / 0.9027 / 0.1280 / 2733.9 / 0.11 / 6.4` | **`24.73 / 0.1327`** `/ 1973.5 / 4.74 / 0.1140 / 0.11` |
+| `v30_Vec100AP` | `514,148` / — | `1736.1 / 0.14 / 0.0771` | `24.00 / 0.8903 / 0.1377 / 2949.0 / 0.13 / 17.9` | `24.08 / 0.1406 / 2247.5 / 4.69 / 0.1130 / 0.12` |
+| `v34_ChrSnap` | `655,149` / `261.6 ms` | **`1857.8 / 0.13 / 0.0768`** | `23.74 / 0.8850 / 0.1461 / 3056.4 / 0.12 / 21.9` | `23.82 / 0.1494 / 2308.6 / 4.72 / 0.1091 / 0.11` |
+| `v35_PUChrP35` | `581,100` / — | **`1857.3 / 0.14 / 0.0763`** | `23.66 / 0.8844 / 0.1476 / 3062.9 / 0.12 / 22.8` | `23.82 / 0.1499 / 2271.0 / 4.66 / 0.1072 / 0.12` |
+| `v36_Natural` | `581,100` / **`213.0 ms`** | `1689.0 / 0.13 /` **`0.0712`** | `23.93 / 0.8897 / 0.1441 / 2779.9 /` **`0.11`** `/ 21.4` | `24.04 / 0.1478 / 2058.7 / 4.69 /` **`0.1033 / 0.11`** |
+| `v37_Silicon` | `666,276` / `218.8 ms` | `1759.2 /` **`0.20`** `/ 0.0742` | `23.77 / 0.8843 / 0.1474 / 2921.8 /` **`0.19`** `/ 21.0` | `23.80 / 0.1515 / 2221.0 / 4.63 / 0.1053 /` **`0.20`** |
+| `APISR_2x` | `6.49MB` / `2300.0 ms` | `1808.9 / 0.26 / 0.0796` | `23.54 / 0.8740 / 0.1451 /` **`3490.0`** `/ 0.23 / 23.7` | `23.70 / 0.1436 /` **`2825.4`** `/ 4.71 / 0.1193 / 0.24` |
+
+- **Exact Lineage Root Causes Proven:**
+  1. **Recent `v37` Regression:** `v37` (`Silicon_2x`) injected LSGAN micro-grain (`FlatChecker` jumped `+73%` from `0.11 -> 0.19–0.20`) and regressed `LPIPS` (`0.1478 -> 0.1515` on `BJ72`) compared to `v36_Natural`, while `v34`/`v35` had actually peaked on 2× `LapVar` (`1858 / 3063 / 2309`) with `Chk = 0.11–0.14`.
+  2. **Structural Ceiling Since `v23`:** ALL `LineFlow` versions (`v23–v37`) use `Nearest(2x)` + `PixelShuffle(2)`. Without 4× super-sampled curve synthesis (`PixelShuffle(4)` + `Bilinear`), 2× models trail `APISR` under Pinterest blur+JPEG (`2059–2309` vs `2825.4`) and exhibit 2× staircase edges when upscaled twice.
+
+### 30.3 Controlled Upgrade Frontier Ablation (`220–240` Diagnostic Steps, Colab T4)
+Visual grid archived at [`p38_frontier_ablation_zoom.jpg`](file:///C:/Users/IDAEPAD/.gemini/antigravity/brain/c5d1b4ad-23b5-4d8d-b52c-42e17ee90a90/p38_frontier_ablation_zoom.jpg):
+
+| Candidate | Params / Est FP16 / `T4@540p` | Pinterest `@1080p` `Lap / P99G / FWHM / Bokeh` | Val `Pinterest_Blur_J72`: `Lap / FWHM / Jit / Chk / PSNR` | Verdict |
+| :--- | :---: | :---: | :---: | :--- |
+| `v36_Natural` | `581K` / `1.11 MB` / `211.1 ms` | `1592.4 / 764.0 / 3.11 / 3.31` | `2058.8 / 4.72 / 0.1032 / 0.11 / 24.04` | Cleanest 2× surface |
+| `v37_Silicon` | `666K` / `1.27 MB` / `217.6 ms` | `1641.8 / 765.7 / 3.08 / 3.31` | `2220.3 / 4.61 / 0.1053 / 0.20 / 23.80` | Current `Silicon_2x` |
+| **Arm A (`CleanRecipe`)** | `666K` / `1.27 MB` / **`218.0 ms`** | `1702.1 / 775.0 / 3.24 / 3.37` | **`2477.2 / 4.54 / 0.1063 / 0.14`** `/ 23.23` | Zero-latency clean sharpness & low `Chk` fix |
+| **Arm B (`SSAA4x`, `4x@1080`)** | `796K` / `1.52 MB` / **`259.5 ms`** | **`2322.6 / 858.4 / 3.08`** `/ 4.45` | `(240-step 2x tail4: 2096.5 / 4.56 / 0.0969)` | **Beats `APISR_4x@1080` (`2159.1`)** & removes 2× stair-stepping (`4×` + `2× SSAA` capable!) |
+| **Arm C (`Pro80_LKA`, `4x@1080`)** | `1.75M` / `3.34 MB` / `404.6 ms` | `2173.6 / 882.8 / 3.15 / 6.21` | `1604.6 / 4.51 / 0.0914 / 0.17 / 22.63` | Too slow + `Bokeh 6.21` noise; inferior to Arm B |
+| `APISR_4x@1080` | `6.49 MB` / `2300.0 ms` | `2159.1 / 797.6 / 2.99 / 2.96` | `(2x: 2825.4 / 4.71 / 0.1193 / 0.24 / 23.70)` | Reference Teacher |
+
+
 
 
 
