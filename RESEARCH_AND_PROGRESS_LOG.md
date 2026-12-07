@@ -1512,6 +1512,28 @@ Visual grid archived at [`p38_frontier_ablation_zoom.jpg`](file:///C:/Users/IDAE
 | **Arm C (`Pro80_LKA`, `4x@1080`)** | `1.75M` / `3.34 MB` / `404.6 ms` | `2173.6 / 882.8 / 3.15 / 6.21` | `1604.6 / 4.51 / 0.0914 / 0.17 / 22.63` | Too slow + `Bokeh 6.21` noise; inferior to Arm B |
 | `APISR_4x@1080` | `6.49 MB` / `2300.0 ms` | `2159.1 / 797.6 / 2.99 / 2.96` | `(2x: 2825.4 / 4.71 / 0.1193 / 0.24 / 23.70)` | Reference Teacher |
 
+### 30.4 5-Arm `2×` Lightweight Training Recipe Ablation (`666,276` params, `~220 ms`, Colab T4)
+Evaluating 5 orthogonal `2×` training recipes (`260` steps, `EMA=0.985`, `lr=8e-5 -> 1e-5`, `144` cached `128px -> 256px` crisp 0.5× Safebooru triplets) against `v35`, `v36`, `v37`, and `APISR` across 4 suites ([`p38_5arm_pinterest_zoom.jpg`](file:///C:/Users/IDAEPAD/.gemini/antigravity/brain/c5d1b4ad-23b5-4d8d-b52c-42e17ee90a90/p38_5arm_pinterest_zoom.jpg), [`p38_5arm_stress_zoom.jpg`](file:///C:/Users/IDAEPAD/.gemini/antigravity/brain/c5d1b4ad-23b5-4d8d-b52c-42e17ee90a90/p38_5arm_stress_zoom.jpg)):
+
+| Model | T4 `540p` | Pin3 `@Nat2x`: `Lap / Jit / Chk` | Pin3 `@1080p`: `Lap / Jit / Chk` | Val `Clean`: `PSNR / LPIPS / Lap / Chk` | Val `BJ72`: `Lap / FWHM / Jit / Chk / PSNR` | Val `Heavy_2xJ68`: `Lap / FWHM / Chk / PSNR` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `v35_PUChr` | — | `1857 / 0.076 / 0.14` | `1703 / 0.063 / 0.15` | `23.66 / 0.1476 / 3063 / 0.12` | `2271 / 4.65 / 0.107 / 0.12 / 23.82` | `2172 / 4.69 / 0.12 / 23.73` |
+| `v36_Natural` | `213 ms` | `1689 / 0.071 / 0.13` | `1592 / 0.061 / 0.15` | **`23.93 / 0.1441`** `/ 2780 /` **`0.11`** | `2059 / 4.72 /` **`0.103 / 0.11 / 24.04`** | `1968 / 4.70 /` **`0.12 / 23.93`** |
+| `v37_Silicon` | `219.2 ms` | `1759 / 0.074 / 0.20` | `1642 / 0.063 / 0.15` | `23.77 / 0.1474 / 2921 / 0.19` | `2220 / 4.61 / 0.105 / 0.20 / 23.80` | `2136 / 4.61 / 0.20 / 23.68` |
+| **`R1_NoGAN`** | `220.5 ms` | `1782 / 0.071 / 0.12` | `1681 / 0.063 / 0.15` | `23.68 / 0.1471 / 2897 / 0.12` | `2440 / 4.52 / 0.105 / 0.11 / 23.29` | `2388 / 4.52 / 0.12 / 23.12` |
+| **`R2_EdgeGAN`** | — | `1782 / 0.071 / 0.12` | `1681 / 0.064 / 0.15` | `23.68 / 0.1471 / 2895 /` **`0.11`** | `2441 / 4.52 / 0.105 / 0.11 / 23.29` | `2389 / 4.57 / 0.12 / 23.12` |
+| **`R3_v35Init`** | — | `1775 / 0.071 / 0.12` | `1679 / 0.064 / 0.15` | `23.69 / 0.1465 / 2893 /` **`0.11`** | `2437 / 4.52 / 0.105 / 0.12 / 23.30` | `2384 / 4.54 / 0.12 / 23.14` |
+| **`R4_Bilin2x`** | `221.3 ms` | `1855 / 0.079 / 0.25` | `1745 / 0.064 / 0.21` | `23.31 / 0.1492 / 3004 / 0.20` | `2467 / 4.55 / 0.107 / 0.21 / 23.16` | `2403 / 4.56 / 0.21 / 23.01` |
+| **`R5_HybridData`** | `220.5 ms` | **`1885 / 0.069 / 0.12`** | **`1781 / 0.063 / 0.16`** | `23.59 / 0.1477 /` **`3066 / 0.11`** | **`2569 / 4.48`** `/ 0.106 /` **`0.11`** `/ 23.16` | **`2514 / 4.48 / 0.12`** `/ 22.96` |
+| `APISR_2x` | `2300 ms` | `1809 / 0.080 / 0.26` | `1532 / 0.067 / 0.24` | `23.54 / 0.1451 /` **`3490`** `/ 0.23` | **`2825`** `/ 4.71 / 0.119 / 0.24 / 23.70` | **`2780`** `/ 4.76 / 0.25 / 23.57` |
+
+- **Key Conclusions for Phase 38 (`2×` Fixed-Latency Decision):**
+  1. **`R5_HybridData` (or `R1_NoGAN`) is the Clear `2×` Winner:** Eliminates `v37`'s LSGAN checkerboard (`Chk 0.20 -> 0.11–0.12`), achieves **#1 highest Pinterest `Nat2x` (`1885.2`) and `@1080p` (`1781.1`) sharpness among ALL `2×` models** (beating `APISR_2x 1808.9 / 1531.8`), achieves **smoothest diagonal curves (`Jit = 0.0691`)** and **thinnest 1px strokes (`FWHM = 4.35 / 4.48`, thinner than `APISR_2x 4.52–4.76`)**, and raises degraded `Heavy_2xJ68` sharpness **`+17.7%`** (`2136 -> 2514`) at zero extra latency (`~220 ms`).
+  2. **`R4_Bilin2x` Rejected:** Replacing `Nearest` with `Bilinear` on `2×` re-introduced `Chk = 0.20–0.21` and `Bokeh = 4.42` noise while hurting `PSNR/LPIPS/Jit`.
+  3. **`R2_EdgeGAN` Rejected:** Edge-only GAN added zero meaningful gain (`+0.8` LapVar) over `R1_NoGAN`.
+  4. **Honest Trade-Off to Tune Before Full Kaggle Phase 38:** Under heavy blur+2×JPEG (`BJ72 / 2xJ68`), `R5`'s aggressive edge sharpening lowered `PSNR` vs ground truth (`23.80 -> 23.16` in 260 short steps). For full Kaggle Phase 38, balancing `TangentAngle = 1.2`, `AsymSharp = 2.2`, `FlatChecker = 2.4`, and raising flat-patch True-HR blend to `25–30%` (or tuning `lr=5e-5`) can preserve `v36`-level `PSNR/LPIPS` while keeping `R5`'s `+17%` degraded sharpness and `0.11` checkerboard.
+
+
 
 
 
