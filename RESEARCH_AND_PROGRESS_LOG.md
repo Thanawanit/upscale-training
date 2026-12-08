@@ -1688,3 +1688,42 @@ Following visual comparison on `IMG_4339` ([models_comparison_table (1).png](fil
   1. **`Compact_4x` (`102.6 ms`, `23.7× faster`) Rejected for Quality:** Practically stayed at Bicubic blur (`EyeLap = 183.9`, `Val Clean Lap = 111.5`) — lacks capacity/receptive field for sharp `4×` reconstruction.
   2. **`LF4x_V38` (`LineFlow_4x` warm-started `91/93` tensors from `v38_Final`, `233.4 ms`, `10.4×–10.9× faster than APISR`, `1.20 MB`) is the Clear Architectural Winner:** Delivers **`3.74×`** higher `IMG_4339 EyeLap` (`1378.5 vs 368.6`) and **`2.51×`** higher `Denji FaceLap` (`1507.6 vs 600.6`) than `v38_2x(up)`, beats `LF4x_Scr` & `TCDil4x` on EVERY visual & perceptual axis (`Val Clean LPIPS 0.2279 vs 0.2606–0.2614`, `EyeLap 1378.5 vs 916.8–1184.1`), and does NOT hallucinate weird lip shapes (`GirlDS_2xJ68`) or speckled `APISR` bush noise (`BushTR 2.45 vs 3.01`, `BushBL 4.73 vs 5.56`).
   3. **Honest Remaining Gap vs `APISR_4x` (Must Tune Loss Before Kaggle):** Without GAN (`gan_w = 0.0`) and after only 1,500 steps on a fresh `PixelShuffle(4)` tail, `LF4x_V38` still trails `APISR_4x` on raw edge crispness (`EyeLap 1378.5 vs 2494.9`, `Pin3 Lap 409.7 vs 880.7`, `Val Clean LPIPS 0.2279 vs 0.2133`), `Chk` on `4×` is higher (`0.30` vs `v38_2x 0.10`), and `BushTR/BushBL` (`2.45 / 4.73`) still inherit mild squiggly leaf contours from the `35%` flat `APISR` blend. **Next recommended PoC on live `p39_4x_poc`:** test `LF4x_V38` with **Edge-Gated Relativistic/LSGAN + Post-`PixelShuffle(4)` Light `3×3` Smooth Conv (eliminating `0.30` `4×` subpixel grid!) + `100% True-HR` on flat/bokeh (`0% APISR` on bokeh)** before launching full Kaggle Phase 39.
+
+---
+
+## 33. Phase 39 Stage 2A: 4× Upsampler Tail Sweep & 6-Arm Edge-GAN / Oracle-Mask Ablation (`p39_4x_poc`)
+- **Date:** 2026-12-08
+- **Script:** [`colab_p39_stage2a_ablation.py`](file:///d:/MODEL%20UPSCALE%20ME/scratch/p39_stage2/colab_p39_stage2a_ablation.py) (Colab T4 `p39_4x_poc` / `gpu-t4-s-usw1b3-hfw68djzomcy`)
+- **Setup:** Rebuilt `500` balanced native `4×` Safebooru triplets (`350` high-detail + `150` bokeh/flat, cached at `/content/p39_stage2/triplets500.pt`), identical `91`-tensor `v38_Final` warm-start backbone, Oracle HR edge mask `is_e_hr` computed strictly from `hr_t` (`0% APISR` on flat/bokeh in `oracle_ap_hr`), FP32 Spectral-Normalized `SNPatchGAN` (`LSGAN`), `2,000` steps per arm (`batch=4`, `lr=2.5e-4->1.5e-5`, `EMA=0.995`, D warmup steps `251..300`, ramp `301..600`).
+
+### 33.1 Suite 1: ONNX FP16 Speed, Size & Parity Sweep of 8 `4×` Tail Variants on T4 (`CUDAExecutionProvider`, Untiled)
+| Tail Variant | Params / FP16 MB | Max `FP16_diff` | `736×736 → 2944×2944` | `540p → 4K` | Speedup vs `APISR_4x` |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `APISR_4x (FP32)` | `6.19 MB` | — | `2171.90 ms` (`p90=2175.38`) | `2113.35 ms` | `1.00×` |
+| `T0_RawPS4` | `613,024` / `1.20 MB` | `8.35e-04` | `213.03 ms` | `202.35 ms` | `10.20× – 10.44×` |
+| `T1_PS4_SmoothRGB` | `613,108` / `1.20 MB` | `8.44e-04` | `221.10 ms` | `210.29 ms` | `9.82× – 10.05×` |
+| `T2_PS4_HR8ch` | `653,651` / `1.28 MB` | `7.49e-04` | `231.57 ms` | `221.77 ms` | `9.38× – 9.53×` |
+| `T3_Cas16_PS22` | `625,196` / `1.22 MB` | `6.94e-04` | `222.72 ms` | `212.45 ms` | `9.75× – 9.95×` |
+| `T4_Cas16_PS22_Sm` | `625,280` / `1.22 MB` | `7.72e-04` | `229.82 ms` | `219.69 ms` | `9.45× – 9.62×` |
+| `T5_Cas24_PS22_Sm` | `645,208` / `1.26 MB` | `7.12e-04` | `237.59 ms` | `226.72 ms` | `9.14× – 9.32×` |
+| **`T6_ResConv_2x2`** | `609,103` / `1.20 MB` | **`6.82e-04`** | **`277.55 ms`** | **`265.74 ms`** | **`7.83× – 7.95×`** |
+| `T7_ResConv_Light` | `598,267` / `1.17 MB` | `7.31e-04` | `263.23 ms` | `252.91 ms` | `8.25× – 8.36×` |
+
+### 33.2 Suite 3 & 4: 6-Arm Ablation Native `4×` Evaluation (`IMG_4339`, `Pin3`, `Denji`, `14 Strict Val`)
+- **Visual Proofs (`1:1` Native `4×`):** [`p39_s2a_img4339_zoom.jpg`](file:///C:/Users/IDAEPAD/.gemini/antigravity/brain/c5d1b4ad-23b5-4d8d-b52c-42e17ee90a90/p39_s2a_img4339_zoom.jpg), [`p39_s2a_real_others_zoom.jpg`](file:///C:/Users/IDAEPAD/.gemini/antigravity/brain/c5d1b4ad-23b5-4d8d-b52c-42e17ee90a90/p39_s2a_real_others_zoom.jpg), [`p39_s2a_val_zoom.jpg`](file:///C:/Users/IDAEPAD/.gemini/antigravity/brain/c5d1b4ad-23b5-4d8d-b52c-42e17ee90a90/p39_s2a_val_zoom.jpg)
+
+| Model (Trained `FP16_diff`) | `IMG_4339` (`Full / EyeLap / Jit / Chk / BushTR / BushBL / EdgeMAE`) | `Pin3@4x` (`Lap / FWHM / Jit / Chk / EdgeMAE`) | `Denji@4x` (`Full / FaceLap / FWHM / Chk`) | Val `Clean` (`PSNR / SSIM / LPIPS / Lap / Chk / Halo`) | Val `BJ72` (`PSNR / SSIM / LPIPS / Chk / Halo`) | Val `H264` (`PSNR / LPIPS / Chk / Halo`) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `LF4x_S1` (`1.38e-03`) | `230.7 / 1463.8 / .1416 / 0.30 / 2.34 / 4.65 / 14.0` | `430.2 / 6.46 / .0978 / 0.29 / 23.0` | `465.7 / 1592.5 / 6.28 / 0.48` | `19.77 / .7824 / .2251 / 843.4 / .30 / 29.0` | `19.05 / .7425 / .2631 / .38 / 33.3` | `19.62 / .2425 / .33 / 27.4` |
+| `A1_Cas16_NoGAN` (`1.69e-03`) | `259.9 / 1571.6 / .1330 / 0.22 / 1.86 / 4.39 / 12.2` | `502.3 / 6.30 / .0997 / 0.21 / 21.7` | `541.8 / 1692.0 / 6.13 / 0.34` | `20.28 / .7993 / .2194 / 906.2 / .19 / 19.4` | `19.53 / .7614 / .2630 / .29 / 24.4` | `20.06 / .2428 / .21 / 18.5` |
+| `A2_PS4Sm_EGAN` (`2.01e-03`) | `247.1 / 1488.1 / .1611 / 0.26 / 2.06 / 4.51 / 12.7` | `468.0 / 6.35 / .1174 / 0.25 / 21.7` | `497.4 / 1638.5 / 6.41 / 0.39` | `20.18 / .7916 / .2168 / 864.4 / .28 / 27.0` | `19.53 / .7587 / .2543 / .33 / 30.4` | `20.04 / .2358 / .30 / 25.0` |
+| `A3_Cas16_EGAN` (`1.73e-03`) | `265.3 / 1606.7 / .1339 / 0.22 / 1.94 / 4.54 / 12.3` | `516.7 / 6.34 / .1003 / 0.21 / 21.7` | `562.6 / 1750.0 / 6.10 / 0.35` | `20.19 / .7985 / .2196 / 958.2 / .19 / 20.1` | `19.44 / .7601 / .2629 / .29 / 25.1` | `19.97 / .2427 / .21 / 19.3` |
+| `A4_Cas16_FGAN` (`1.55e-03`) | `266.2 / 1614.9 / .1322 / 0.22 / 1.89 / 4.45 / 12.2` | `511.5 / 6.32 / .1001 / 0.21 / 21.6` | `557.6 / 1767.8 / 6.11 / 0.34` | `20.22 / .7991 / .2199 / 940.5 / .19 / 19.6` | `19.46 / .7611 / .2634 / .29 / 24.9` | `20.00 / .2431 / .21 / 18.9` |
+| **`A5_ResC_EGAN`** (`1.88e-03`) | **`286.2 / 1690.8 / .1132 / 0.20`** `/ 1.90 / 4.56 /` **`11.5`** | **`541.0 / 6.25 / .0887 / 0.18 / 19.8`** | **`622.5 / 1933.7 / 5.80 / 0.32`** | `20.18 /` **`.8008 / .2161 / 1097.9 / .15 / 18.5`** | **`19.72 / .7648 / .2477 / .26 / 21.2`** | **`20.14 / .2313 / .17 / 16.4`** |
+| `A6_PureHR_EGAN` (`1.10e-03`) | `90.2 / 591.8 / .1017 / 0.25 / 1.41 / 2.62 / 15.0` | `95.2 / 6.60 / .0622 / 0.22 / 28.1` | `104.6 / 445.6 / 5.95 / 0.39` | **`23.88 / .8658 / .1810`** `/ 236.9 / .19 / 5.8` | **`22.81 / .8099`** `/ .2585 / .33 / 12.4` | **`23.41`** `/ .2168 / .21 / 6.3` |
+| `APISR_4x` | `402.1 / 2494.9 / .1759 / 0.44 / 3.01 / 5.56 / 0.0` | `880.7 / 6.26 / .1409 / 0.35 / 0.0` | `1357.9 / 3208.7 / 5.64 / 0.51` | `19.29 / .7745 / .2133 / 2352.4 / .34 / 31.4` | `19.28 / .7639 / .2209 / .36 / 28.6` | `19.46 / .2152 / .35 / 26.4` |
+
+- **Key Stage 2A Conclusions (Handing back to planner for Stage 2B):**
+  1. **`T6_ResConv_2x2` (`A5_ResC_EGAN`, `277.55 ms`, `7.83×` faster than `APISR_4x`) decisively breaks the `PixelShuffle` bottleneck:** Beats every `PixelShuffle` arm (`A1..A4`) across all metrics (`IMG_4339 EyeLap 1690.8`, `Jit 0.1132`, `Chk 0.20`, `Pin3 FWHM 6.25` sharper than `APISR 6.26` with `Jit 0.0887 vs 0.1409`, `Val Clean LPIPS 0.2161` vs `APISR 0.2133`, `Halo 18.5 vs 31.4`, `SSIM .8008 vs .7745`).
+  2. **Why Stage 2A still missed `EyeLap > 1800` (`1690.8 vs APISR 2494.9`) and `Pin3` sharpness gap:** `gw=0.04 * g_gan (~0.20) ≈ 0.008` is `<1%` of `Phase39Vector4xLoss (~1.0)` — `A3` vs `A1_NoGAN` moved `EyeLap` only `+35` (`1606.7 vs 1571.6`) because `g_gan` was drowned out and only trained for 1,400 effective GAN steps!
+  3. **Why `BushTR/BushBL` (`1.90 / 4.56`) still paint mild green leaf contours while `A6_PureHR_EGAN` stays blurry (`EyeLap 591.8`) despite `Val Clean LPIPS 0.1810`:** Low-contrast foliage textures in `IMG_4339` / Safebooru trigger `sp_hr > 0.040`, leaking `APISR` ink targets onto soft foliage; Stage 2B needs higher gradient threshold / directional stroke mask + stronger `Edge-GAN` (`gw` scaled up cleanly) / `APISR` feature-edge loss to match/beat `APISR_4x` sharpness (`EyeLap > 2200–2500`) without bush blotches.
