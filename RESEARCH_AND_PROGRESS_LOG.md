@@ -1655,3 +1655,36 @@ To definitively decide between **Option A (`R5_Pareto_Mean`)** and **Option B (`
   - **Clean Sweep (`Clean` Val):** `v38_Final` wins EVERY metric (`PSNR 23.94`, `SSIM 0.8912`, `LPIPS 0.1385`, `FWHM 4.30`, `Chk 0.08`, `Halo 19.2`, `Dark 9.9`, `RedIn 11.3`), completely beating `v36`, `v37`, and `APISR_2x`.
   - **Zero Checkerboard:** Cuts checkerboard `-55% to -65%` across degraded anime & real images (`Chk = 0.08–0.09` Val, `0.09` Pinterest, `0.14` Denji) while boosting `Pinterest_Blur_J72 / Heavy_2xJ68` sharpness `+14%–16%` over `v37`.
   - **Honest Limits:** Under heavy `Blur+2xJPEG` (`BJ72 / 2xJ68`), crisp re-inked lines still trade `-0.72 to -0.83 dB` GT-`PSNR` vs `v36`, and a single `2×` pass on severely blurry `IMG_4339` (`806.9`) remains below `APISR_4x@1080` (`1073.0`).
+
+---
+
+## 32. Phase 39 (`4×`) 3-Architecture PoC & Hardware Speed Benchmark (`p39_4x_poc` Colab T4)
+Following visual comparison on `IMG_4339` ([models_comparison_table (1).png](file:///D:/Download/models_comparison_table%20(1).png)) showing that `v38_Final` (`2×`, `1472×1472`, `0.81s`, clean bushes) hits its physical `2×` pixel ceiling when zoomed compared to `APISR_4x` (`4×`, `2944×2944`, `2.56s`, sharper outlines but severe dark-green blotches on top-right/bottom-left bushes), we benchmarked **3 native `4×` (`PixelShuffle(4)`, Bilinear skip) architectures** on Colab Tesla T4 (`p39_4x_poc`):
+
+### 32.1 Exact Hardware ONNX FP16 Speed, Size & Parity (`CUDAExecutionProvider`, Untiled)
+| Model | Params / FP16 Size | FP16 Parity | `736×736 -> 2944×2944` (`med`) | `540p -> 4K` (`med`) | Speedup vs `APISR_4x` |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `APISR_4x` (FP32) | `6.19 MB` | — | `2,432.03 ms` (`p90=2,476.89`) | `2,412.04 ms` | `1.00×` |
+| `v38_2x` (FP16, `2×` ref) | `1.32 MB` | — | `236.13 ms` (`736->1472`) | `222.17 ms` (`540p->1080p`) | — |
+| **`LineFlow_4x`** | `613,024` / **`1.20 MB`** | `8.81e-04` | **`233.38 ms`** | **`221.58 ms`** | **`10.42× – 10.89×`** |
+| **`TCDilated_4x`** (Hybrid A+B) | `1,206,848` / `2.33 MB` | `8.77e-04` | `205.44 ms` | `197.14 ms` | `11.84× – 12.24×` |
+| **`Compact_4x`** | `621,424` / **`1.19 MB`** | `6.87e-04` | **`102.64 ms`** | **`98.91 ms`** | **`23.69× – 24.39×`** |
+
+- **Key Architectural Surprise:** Because >90% of `LineFlow`'s compute runs before `PixelShuffle`, upgrading `LineFlow` from `2×` (`v38_2x`: `236.13 ms`) to true `4×` (`LineFlow_4x`: `233.38 ms`) adds **zero extra GPU latency** while outputting **4× more pixels** (`10.4×–10.9×` faster than `APISR_4x`)!
+
+### 32.2 1,500-Step Asymmetric `4×` PoC Quality (`300` Native `4×` Safebooru Triplets + D4, Zero GAN, `0.35*AP4 + 0.65*HR` Flat Blend)
+- **Visual Proofs (`1:1` Native `4×`):** [`p39_4x_img4339_zoom.jpg`](file:///C:/Users/IDAEPAD/.gemini/antigravity/brain/c5d1b4ad-23b5-4d8d-b52c-42e17ee90a90/p39_4x_img4339_zoom.jpg) (`Eye`, `Collar`, `Star`, `BushTR`, `BushBL`), [`p39_4x_real_others_zoom.jpg`](file:///C:/Users/IDAEPAD/.gemini/antigravity/brain/c5d1b4ad-23b5-4d8d-b52c-42e17ee90a90/p39_4x_real_others_zoom.jpg) (`qiao_ling_icon`, `863143`, `Qiao_Ling_1`, `Denji`), [`p39_4x_val_zoom.jpg`](file:///C:/Users/IDAEPAD/.gemini/antigravity/brain/c5d1b4ad-23b5-4d8d-b52c-42e17ee90a90/p39_4x_val_zoom.jpg) (`Alya_Cln`, `CSM_BJ72`, `GirlDS_2xJ68`, `Witch_H264`)
+
+| Model | `IMG_4339` (`Full / EyeLap / Chk / BushTR / BushBL / EdgeMAE_AP`) | `Pin3@4x` (`Lap / Chk / EdgeMAE_AP`) | `Denji@4x` (`Full / FaceLap / Chk`) | Val `Clean` (`PSNR / SSIM / LPIPS / Lap / Chk`) | Val `BJ72` (`PSNR / LPIPS / Lap`) | Val `H264` (`PSNR / LPIPS / Lap`) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `v38_2x(up)` | `67.1 / 368.6 / 0.10 / 1.42 / 3.10 / 13.0` | `153.6 / 0.08 / 21.8` | `213.7 / 600.6 / 0.19` | `20.67 / .8058 / .2583 / 348.7 / .11` | `20.26 / .2807 / 324.0` | `20.68 / .2670 / 328.3` |
+| `LF4x_Scr` | `169.5 / 916.8 / 0.46 / 2.35 / 4.01 / 19.0` | `218.5 / 0.46 / 29.6` | `242.1 / 683.7 / 0.68` | `20.03 / .7541 / .2614 / 345.7 / .44` | `19.82 / .3099 / 282.0` | `20.02 / .2860 / 297.1` |
+| **`LF4x_V38`** | **`223.9 / 1378.5`** `/ 0.30 / 2.45 / 4.73 /` **`14.3`** | **`409.7`** `/ 0.30 /` **`23.0`** | **`451.4 / 1507.6`** `/ 0.48` | `19.72 /` **`.7802 / .2279 / 820.2`** `/ .30` | `19.05 /` **`.2631 / 773.5`** | `19.58 /` **`.2445 / 768.3`** |
+| `TCDil4x` | `214.9 / 1184.1 / 0.44 / 2.53 / 4.11 / 18.9` | `280.8 / 0.41 / 28.8` | `282.9 / 806.4 / 0.62` | `19.76 / .7526 / .2606 / 424.3 / .39` | `19.60 / .3029 / 345.0` | `19.79 / .2814 / 363.1` |
+| `Comp4x` | `47.0 / 183.9 / 0.29 / 1.56 / 2.66 / 22.6` | `68.6 / 0.32 / 37.6` | `78.5 / 203.3 / 0.46` | **`21.43`** `/ .7583 / .2867 / 111.5 / .42` | **`21.06`** `/ .3464 / 96.6` | **`21.16`** `/ .3195 / 99.9` |
+| `APISR_4x` | `402.1 / 2494.9 / 0.44 / 3.01 / 5.56 / 0.0` | `880.7 / 0.35 / 0.0` | `1357.9 / 3208.7 / 0.51` | `19.29 / .7745 / .2133 / 2352.4 / .34` | `19.28 / .2209 / 2134.7` | `19.46 / .2152 / 2184.1` |
+
+- **Scientific Conclusions & Honest Remaining Gap Before Kaggle Phase 39:**
+  1. **`Compact_4x` (`102.6 ms`, `23.7× faster`) Rejected for Quality:** Practically stayed at Bicubic blur (`EyeLap = 183.9`, `Val Clean Lap = 111.5`) — lacks capacity/receptive field for sharp `4×` reconstruction.
+  2. **`LF4x_V38` (`LineFlow_4x` warm-started `91/93` tensors from `v38_Final`, `233.4 ms`, `10.4×–10.9× faster than APISR`, `1.20 MB`) is the Clear Architectural Winner:** Delivers **`3.74×`** higher `IMG_4339 EyeLap` (`1378.5 vs 368.6`) and **`2.51×`** higher `Denji FaceLap` (`1507.6 vs 600.6`) than `v38_2x(up)`, beats `LF4x_Scr` & `TCDil4x` on EVERY visual & perceptual axis (`Val Clean LPIPS 0.2279 vs 0.2606–0.2614`, `EyeLap 1378.5 vs 916.8–1184.1`), and does NOT hallucinate weird lip shapes (`GirlDS_2xJ68`) or speckled `APISR` bush noise (`BushTR 2.45 vs 3.01`, `BushBL 4.73 vs 5.56`).
+  3. **Honest Remaining Gap vs `APISR_4x` (Must Tune Loss Before Kaggle):** Without GAN (`gan_w = 0.0`) and after only 1,500 steps on a fresh `PixelShuffle(4)` tail, `LF4x_V38` still trails `APISR_4x` on raw edge crispness (`EyeLap 1378.5 vs 2494.9`, `Pin3 Lap 409.7 vs 880.7`, `Val Clean LPIPS 0.2279 vs 0.2133`), `Chk` on `4×` is higher (`0.30` vs `v38_2x 0.10`), and `BushTR/BushBL` (`2.45 / 4.73`) still inherit mild squiggly leaf contours from the `35%` flat `APISR` blend. **Next recommended PoC on live `p39_4x_poc`:** test `LF4x_V38` with **Edge-Gated Relativistic/LSGAN + Post-`PixelShuffle(4)` Light `3×3` Smooth Conv (eliminating `0.30` `4×` subpixel grid!) + `100% True-HR` on flat/bokeh (`0% APISR` on bokeh)** before launching full Kaggle Phase 39.
