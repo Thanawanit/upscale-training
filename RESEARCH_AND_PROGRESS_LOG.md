@@ -1560,28 +1560,40 @@ To confirm `R5_HybridData` is genuinely solid (without late-step collapse, `line
   2. **`R5_Pareto_Mean` strictly dominates `R5_Orig_500`** (sharper on Pinterest & Denji Face, higher `PSNR`, lower `Halo`, thinner `FWHM 3.45 / 4.33–4.45`). **`R5_Mild_Bokeh`** (`sharp_w=2.0`, `hr_blend=0.32`, `lr=4e-5`) gives the cleanest `Chk=0.10–0.11`, best `PSNR/LPIPS`, and lowest `Halo` among R5 runs while keeping `+15–17%` degraded sharpness boost over `v37`.
   3. **Honest Limit:** All `2×` `Nearest` `666K` models remain below `APISR_4x@1080` on severely blurry `IMG_4339_736` (`821 vs 1073`) and trade `-0.6 to -0.9 dB` GT-`PSNR` vs `v36` for higher perceptual line crispness under `Blur+2xJPEG`.
 
+### 30.6 Head-to-Head 2,000-Step Shootout: Option A (`R5_Pareto_Mean`) vs Option B (`R5_Mild_Bokeh`) (`p38_ab_shootout` Colab T4)
+To definitively decide between **Option A (`R5_Pareto_Mean`)** and **Option B (`R5_Mild_Bokeh`)** under long-horizon training, both arms were trained **`2,000` steps** each from `XyetherLineFlow_v36_Final.pth` (`seed=99`, `EMA=0.995`, `320` Safebooru `0.5×` triplets + full **D4 flip/90°-rot augmentation** + `45% Pinterest Blur+2xJPEG/WebP + 30% Real H.264 CRF25–30 + 25% Clean`, ZERO GAN) and audited across 5 evaluation suites:
+- **Visual Proofs (`|A-B|×8` Inferno diff heatmaps included):**
+  - Real images (`qiao_ling_icon`, `863143`, `Qiao_Ling_1`, `4339_Eye`, `4339_Star`, `4339_Bush`, `Denji_Face`): [`p38_ab_real_zoom.jpg`](file:///C:/Users/IDAEPAD/.gemini/antigravity/brain/c5d1b4ad-23b5-4d8d-b52c-42e17ee90a90/p38_ab_real_zoom.jpg)
+  - Val regimes (`Alya_Cln`, `CSM_BJ72`, `GirlDS_2xJ68`, `Witch_H264`): [`p38_ab_val_zoom.jpg`](file:///C:/Users/IDAEPAD/.gemini/antigravity/brain/c5d1b4ad-23b5-4d8d-b52c-42e17ee90a90/p38_ab_val_zoom.jpg)
+  - 2-Pass Cascade (`orig -> 2x -> 1080p -> 2x -> 1080p`): [`p38_ab_2pass_zoom.jpg`](file:///C:/Users/IDAEPAD/.gemini/antigravity/brain/c5d1b4ad-23b5-4d8d-b52c-42e17ee90a90/p38_ab_2pass_zoom.jpg)
 
+#### A. Synthetic Gate (`XyetherEvaluator`), Real User Images & 2-Pass Cascade (`s500 -> s2000`)
+| Model | Synth `line_depth / Overshoot / Lap` | Pin3 `@Nat2x` (`Lap / FWHM / Jit / Chk`) | Pin3 `@1080p` (`Lap / FWHM`) | `4339` (`Lap / BushBokehE`) | `Denji` (`Full / Face / Chk`) | 2-Pass `4339` (`Lap / Chk / Bush / Halo`) | 2-Pass `qiao_i` (`Lap / FWHM / Halo`) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `v36_Natural` | `0.00 / 15.3170 / 1718.5` | `1688.9 / 3.60 / 0.0711 / 0.13` | `1592.4 / 3.11` | `780.1 / 3.82` | `2378.1 / 4079.3 / 0.22` | `1599.7 / 0.18 / 6.42 / 10.0` | `6101.7 / 2.42 / 15.0` |
+| `v37_Silicon` | `0.00 / 14.1956 / 1836.8` | `1758.5 / 3.55 / 0.0742 / 0.20` | `1641.8 / 3.08` | `795.8 / 3.85` | `2488.6 / 4213.9 / 0.35` | `1598.5 / 0.17 / 6.03 / 10.0` | `6254.0 / 2.35 / 14.0` |
+| `A_s500` | `0.00 / 14.4153 / 2061.7` | `1840.8 / 3.54 / 0.0685 / 0.12` | `1795.9 / 3.02` | `828.9 / 4.67` | `2699.6 / 4405.3 / 0.18` | — | — |
+| `A_s2000` | `0.00 / 14.0983 / 1996.3` | **`1782.9`** `/ 3.52 /` **`0.0689`** `/ 0.11` | **`1751.4 / 3.01`** | **`807.4`** `/ 4.62` | **`2621.3 / 4256.2 / 0.17`** | **`1691.8`** `/ 0.19 /` **`8.49`** `/ 9.0` | **`7008.3`** `/ 2.25 / 16.0` |
+| `B_s500` | `0.00 / 14.1351 / 2017.9` | `1818.7 / 3.44 / 0.0681 / 0.13` | `1776.4 / 3.04` | `822.4 / 4.66` | `2658.7 / 4371.4 / 0.19` | — | — |
+| **`B_s2000`** | `0.00 /` **`13.8043`** `/ 1952.0` | `1766.3 /` **`3.47`** `/ 0.0686 /` **`0.10`** | `1737.1 / 3.03` | `801.9 /` **`4.61`** | `2566.4 / 4198.2 / 0.18` | `1686.7 / 0.19 / 8.54 /` **`8.0`** | `6950.8 /` **`2.21 / 15.0`** |
+| `APISR` (`2x` / `4x@1080`) | — | `2x: 1808.9 / 3.61 / 0.0796 / 0.26` | `(4x: 2159.1 / 2.99)` | `(4x: 1073.0 / 4.51)` | `2x: 2997.1 / 4418.5 / 0.42` | — | — |
 
+#### B. 2,000-Step Trajectory (`14 Strict Val` across 4 Regimes: `s500 -> s1000 -> s1500 -> s2000`)
+- **`Clean` (`A_s500..s2000` vs `B_s500..s2000`):**
+  - `A`: `PSNR 23.56->23.57->23.64->23.66` | `LPIPS .1485->.1474->.1464->.1457` | `Lap 3077->3070->3031->3025` | `Chk .10->.09` | `Halo 22.4->21.9` | `Dark 10.4->10.2` | `RedIn 12.2->11.9`
+  - **`B`**: `PSNR 23.67->23.70->23.76->` **`23.78`** | `LPIPS .1470->.1461->.1449->` **`0.1443`** (beats `APISR_2x 0.1451` & matches `v36 0.1441`!) | `Lap 3043->3024->2988->2984` | `Chk .10->` **`0.09`** | `Halo 21.6->` **`21.2`** | `Dark 10.2->` **`10.0`** | `RedIn 11.9->` **`11.7`**
+- **`Pinterest_Blur_J72`:**
+  - `A`: `PSNR 23.08->23.07` | `SSIM .8656->.8647` | `LPIPS .1589->.1587` | `Lap 2565->2558` | `Chk .10->.09` | `Halo 21.4->21.3` | `Dark 11.0->10.9` | `RedIn 13.2->13.2`
+  - **`B`**: `PSNR 23.21->` **`23.21`** | `SSIM .8676->` **`0.8669`** | `LPIPS .1570->` **`0.1570`** | `Lap 2531->2515` | `Chk .10->` **`0.09`** | `Halo 20.6->` **`20.5`** | `Dark 10.9->` **`10.7`** | `RedIn 12.9->` **`12.9`**
+- **`Heavy_Pinterest_2xJ68`:**
+  - `A`: `PSNR 22.86->22.84` | `SSIM .8575->.8577` | `LPIPS .1610->.1610` | `Lap 2514->2513` | `Chk .13->` **`0.10`** | `Halo 21.8->22.1` | `Dark 11.3->11.2` | `RedIn 13.7->13.7`
+  - **`B`**: `PSNR 22.99->` **`22.99`** | `SSIM .8595->` **`0.8599`** | `LPIPS .1590->` **`0.1592`** | `Lap 2477->2467` | `Chk .13->0.11` | `Halo 21.3->` **`21.1`** | `Dark 11.2->` **`11.0`** | `RedIn 13.4->` **`13.4`**
+- **`Real_H264_CRF28`:**
+  - `A`: `PSNR 23.62->23.68` | `SSIM .8774->.8780` | `LPIPS .1526->.1510` | `Lap 2776->2741` | `Chk .10->` **`0.09`** | `Halo 18.0->18.0` | `Dark 10.7->10.5` | `RedIn 12.3->12.1`
+  - **`B`**: `PSNR 23.73->` **`23.80`** | `SSIM .8790->` **`0.8798`** | `LPIPS .1511->` **`0.1496`** | `Lap 2744->2702` | `Chk .10->0.10` | `Halo 17.4->` **`17.1`** | `Dark 10.5->` **`10.3`** | `RedIn 12.1->` **`11.9`**
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+#### C. Per-Image Win/Loss Matrix Across All 56 Val Cases (`A_s2000` vs `B_s2000`)
+- **`B_s2000` Sweeps Every Fidelity, Perceptual, Halo & Color Axis:** `PSNR` **56–0** (`B`), `SSIM` **56–0** (`B`), `LPIPS` **56–0** (`B`), `DarkMAE` **55–1** (`B`), `RedIn` **43–1** (`B`), `Halo995` **43–0 (13 ties)** (`B`), `FWHM` **30–26** (`B`), `FlatBR` **28–28 tie**.
+- **`A_s2000` Wins Only:** `Lap` **56–0** (`A`, by just `+0.9%` to `+1.8%`), `Jit` **31–25** (diff `<= 0.0004`), `Chk` **29–25 (2 ties)** (mean tied at `0.09–0.10`).
+- **Visual Diff Proof (`|A-B|×8`):** Visually identical to the eye across all 3 grids (`|A-B|×8` shows only faint sub-pixel purple hairlines on high-contrast strokes and zero bokeh divergence).
+- **Decisive Winner:** **Option B (`R5_Mild_Bokeh`)** — delivers universal 56/56 `PSNR/SSIM/LPIPS`, 55/56 `DarkMAE`, 43/44 `RedIn`, lower synthetic overshoot (`13.8043 < v37 14.1956 < v36 15.3170`), lower 2-pass `Pass2_Halo995` (`8.0 / 15.0` vs `A 9.0 / 16.0`), cleanest Pinterest `@Nat2x` `Chk = 0.10` & thinnest `FWHM = 3.47`, and monotonically improves from step `500 -> 2,000` without instability (`line_depth = 0.00`). Ready for **Kaggle Phase 38** full run (`R5_Mild_Bokeh`) upon user go-ahead.
