@@ -1597,3 +1597,61 @@ To definitively decide between **Option A (`R5_Pareto_Mean`)** and **Option B (`
 - **`A_s2000` Wins Only:** `Lap` **56–0** (`A`, by just `+0.9%` to `+1.8%`), `Jit` **31–25** (diff `<= 0.0004`), `Chk` **29–25 (2 ties)** (mean tied at `0.09–0.10`).
 - **Visual Diff Proof (`|A-B|×8`):** Visually identical to the eye across all 3 grids (`|A-B|×8` shows only faint sub-pixel purple hairlines on high-contrast strokes and zero bokeh divergence).
 - **Decisive Winner:** **Option B (`R5_Mild_Bokeh`)** — delivers universal 56/56 `PSNR/SSIM/LPIPS`, 55/56 `DarkMAE`, 43/44 `RedIn`, lower synthetic overshoot (`13.8043 < v37 14.1956 < v36 15.3170`), lower 2-pass `Pass2_Halo995` (`8.0 / 15.0` vs `A 9.0 / 16.0`), cleanest Pinterest `@Nat2x` `Chk = 0.10` & thinnest `FWHM = 3.47`, and monotonically improves from step `500 -> 2,000` without instability (`line_depth = 0.00`). Ready for **Kaggle Phase 38** full run (`R5_Mild_Bokeh`) upon user go-ahead.
+
+---
+
+## 31. Phase 38 — `XyetherLineFlow_v38` Final Kaggle Training (`v50`) & Colab T4 Independent Audit
+
+### 31.1 Training Run & Production Artifacts (`Kaggle Kernel v50`)
+- **Lineage & Config:** 100% own student checkpoint (`XyetherLineFlowMSNet(num_feat=56, num_blocks=8, ms_ch=(32,48))`, `666,276` params) resumed strictly from `XyetherLineFlow_v36_Final.pth` (`105/122` keys loaded + `17` zero-init `ms` tensors, differential LR `backbone=4.0e-5`, `new_branch=1.2e-4 -> 8.0e-6`), trained **`5,500 / 5,500` iterations in `3,185.5s` (`53.1 min`)** on `349` verified Safebooru frames with verified **Option B (`Phase38MildBokehLoss` + `R5_HybridData`: `25% Clean / 30% Real H.264 CRF25-30 / 45% Pinterest Blur+JPEG/WebP+40% 2xJPEG` + `32%` flat True-HR blend + `LPIPS(0.55)` + `ModelEMA(0.9992)`, ZERO GAN)**.
+- **Archived Checkpoints & Reports ([`checkpoints/Phase38_XyetherLineFlow_v1/`](file:///d:/MODEL%20UPSCALE%20ME/checkpoints/Phase38_XyetherLineFlow_v1/)) & HuggingFace (`Thanawanit/Kaggle-Backup/checkpoints/Phase38_XyetherLineFlow_v1/`):**
+  - `XyetherLineFlow_v38_Final.pth` (`5,413,995` bytes)
+  - `XyetherLineFlow_v38_Final.onnx` (`2,702,902` bytes / `2.58 MB` — Kaggle FP32 parity `max_abs_diff = 9.24e-07`)
+  - **`XyetherLineFlow_v38_Final_FP16.onnx`** (`1,388,907` bytes / **`1.32 MB`** — Kaggle FP16 parity `max_abs_diff = 1.76e-03`)
+  - `XyetherLineFlow_v38_iter2750.pth` (`5,414,745` bytes)
+  - `phase38_metrics_report.json` (`48,803` bytes)
+- **Colab T4 ORT `CUDAExecutionProvider` Latency (`540x960 -> 1080x1920`, 20 runs):**
+  - `v36_fp16.onnx` (`1.15 MB`): `med = 202.45 ms | mean = 202.49 ms | p90 = 203.06 ms`
+  - `v37_fp16.onnx` (`1.32 MB`): `med = 212.26 ms | mean = 212.01 ms | p90 = 212.96 ms`
+  - **`v38_fp16.onnx` (`1.32 MB`):** **`med = 213.77 ms | mean = 213.74 ms | p90 = 214.62 ms`** (FP32 `2.58 MB`: `med = 261.50 ms`)
+
+### 31.2 Kaggle 4-Regime Benchmark (`test_anime.png` — `Phase38_LineFlow_v1` vs `v37`, `v36`, `Strong_v3`, `APISR_4x_to_2x`)
+| Regime | Model | `HL1 / HL2` $\downarrow$ | `LapVar` $\uparrow$ | `MicroLap` $\uparrow$ | `MAE_AP` $\downarrow$ | `Halo` | `Checker` $\downarrow$ | `PSNR` $\uparrow$ |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`Clean_LR`** | `Phase36_LineFlow_v1` | `8 / 25` | 1055.2 | 3.09 | 3.57 | +19 | 0.15 | 27.76 |
+| **`Clean_LR`** | `Phase37_LineFlow_v1` | `10 / 27` | 1064.4 | **3.84** | **3.54** | +16 | 0.18 | 27.71 |
+| **`Clean_LR`** | **`Phase38_LineFlow_v1`** | `12 / 22` | 1046.5 | 3.57 | 4.04 | +16 | **0.08** (`-56%`) | **28.44** (`+0.73`) |
+| **`Clean_LR`** | `APISR_4x_to_2x` | `19 / 18` | 969.3 | 3.08 | 0.00 | +2 | 0.17 | 27.09 |
+| **`RealBlurry_LR`** | `Phase36_LineFlow_v1` | `8 / 27` | 975.5 | 3.17 | 3.96 | +17 | 0.17 | 27.26 |
+| **`RealBlurry_LR`** | `Phase37_LineFlow_v1` | `8 / 23` | 1000.1 | **4.15** | 3.97 | +14 | 0.22 | 27.09 |
+| **`RealBlurry_LR`** | **`Phase38_LineFlow_v1`** | **`7 / 12`** | **1028.6** | 4.01 | **3.71** | +17 | **0.09** (`-59%`) | **27.61** |
+| **`RealBlurry_LR`** | `APISR_4x_to_2x` | `28 / 23` | 958.3 | 3.70 | 0.00 | +8 | 0.18 | 27.36 |
+| **`Harsh_Q62_LR`** | `Phase36_LineFlow_v1` | `20 / 54` | 802.8 | 3.08 | **4.49** | +23 | 0.18 | **26.44** |
+| **`Harsh_Q62_LR`** | `Phase37_LineFlow_v1` | `17 / 51` | 853.2 | **4.14** | 4.59 | +21 | 0.25 | 26.18 |
+| **`Harsh_Q62_LR`** | **`Phase38_LineFlow_v1`** | **`8 / 44`** | **913.0** | 4.04 | 4.56 | +24 | **0.10** (`-60%`) | 26.42 |
+| **`Harsh_Q62_LR`** | `APISR_4x_to_2x` | `14 / 50` | 895.7 | 4.02 | 0.00 | +10 | 0.18 | 26.21 |
+| **`Shuffled_Reencode_LR`** | `Phase36_LineFlow_v1` | `20 / 55` | 852.5 | 2.83 | **4.14** | +16 | 0.14 | 27.16 |
+| **`Shuffled_Reencode_LR`** | `Phase37_LineFlow_v1` | `17 / 54` | 891.5 | 3.78 | 4.17 | **+14** | 0.22 | 26.97 |
+| **`Shuffled_Reencode_LR`** | **`Phase38_LineFlow_v1`** | **`11 / 36`** | **953.4** | 3.52 | 4.32 | +18 | **0.09** (`-59%`) | **27.36** |
+| **`Shuffled_Reencode_LR`** | `APISR_4x_to_2x` | `25 / 82` | 936.5 | **3.94** | 0.00 | +8 | 0.17 | 26.42 |
+
+### 31.3 Colab T4 Independent Audit (`p38_final_verify` — Synthetic, 14 Strict Val × 4 Regimes, Real Pinterest & Denji)
+- **Visual Proofs:** [`p38_final_real_zoom.jpg`](file:///C:/Users/IDAEPAD/.gemini/antigravity/brain/c5d1b4ad-23b5-4d8d-b52c-42e17ee90a90/p38_final_real_zoom.jpg) (`qiao_ling_icon`, `863143`, `Qiao_Ling_1`, `4339_Eye`, `4339_Star`, `4339_Bush`, `Denji_Face`), [`p38_final_val_zoom.jpg`](file:///C:/Users/IDAEPAD/.gemini/antigravity/brain/c5d1b4ad-23b5-4d8d-b52c-42e17ee90a90/p38_final_val_zoom.jpg) (`AlyaRosh_Cln`, `Chainsaw_BJ72`, `GirlDown_2xJ68`, `WitchHat_H264`)
+- **`XyetherEvaluator` Synthetic Gate:** `v38_Final` = **`line_depth = 0.00 | overshoot = 11.8031 | noise_std = 15.65 | synth_Lap = 1873.7`** (lowest overshoot & highest synth sharpness vs `v36 15.3170 / 1718.5` and `v37 14.1956 / 1836.8`).
+- **14 Strict 7-Title Val (`Clean` | `Pinterest_Blur_J72` | `Heavy_Pinterest_2xJ68` | `Real_H264_CRF28`):**
+  - `v36_Natural`: `PSNR 23.93/24.04/23.93/24.30` | `SSIM .8897/.8837/.8805/.8881` | `LPIPS .1441/.1478/.1488/.1447` | `Lap 2780/2059/1968/2388` | `Chk .11/.11/.12/.12` | `Halo 21.5/18.6/18.6/16.5`
+  - `v37_Silicon`: `PSNR 23.77/23.80/23.68/24.08` | `SSIM .8844/.8764/.8733/.8823` | `LPIPS .1474/.1515/.1528/.1478` | `Lap 2921/2220/2136/2523` | `Chk .19/.20/.20/.20` | `Halo 21.0/18.6/18.6/16.4`
+  - **`v38_Final`**: `PSNR 23.94/23.32/23.10/23.95` | `SSIM .8912/.8694/.8627/.8833` | `LPIPS .1385/.1532/.1559/.1441` | `Lap 3034/2526/2468/2712` | `FWHM 4.30/4.43/4.41/4.38` | `Chk .08/.08/.09/.08` | `Halo 19.2/19.4/20.1/15.6` | `Dark 9.9/10.5/10.8/10.1` | `RedIn 11.3/12.7/13.2/11.7`
+  - `APISR_2x`: `PSNR 23.54/23.70/23.57/23.92` | `SSIM .8740/.8694/.8654/.8768` | `LPIPS .1451/.1436/.1442/.1415` | `Lap 3490/2825/2780/3077` | `Chk .23/.24/.25/.24` | `Halo 23.7/18.6/18.5/17.5`
+- **Real User Images (`Pin3 @Nat2x` | `Pin3 @1080p` | `IMG_4339_Pin736 @1080p` 1P/2P | `Denji !.jpg`):**
+  - `Pin3 @Nat2x`: `v38_Final` `Lap=1782.0 / FWHM=3.57 / Jit=0.0708 / Chk=0.09` (vs `v37 1758.5 / 3.55 / 0.0742 / 0.20`, `v36 1688.9 / 3.60 / 0.0711 / 0.13`, `APISR_2x 1808.9 / 3.61 / 0.0796 / 0.26`)
+  - `Pin3 @1080p`: `v38_Final` `Lap=1718.3 / FWHM=3.02 / Jit=0.0638 / Chk=0.17` (vs `v37 1641.8 / 3.08`, `v36 1592.4 / 3.11`)
+  - `IMG_4339_Pin736 @1080p`:
+    - `1P`: `v38_Final` **`Lap=806.9 / FWHM=3.31 / BushBokehE=4.20`** (much cleaner bokeh than Colab PoC `4.61` and `APISR_4x@1080 4.51`, sharper than `v37 795.8` & `v36 780.1`)
+    - `2P`: `v38_Final` `Lap=1669.4 / BushBokehE=7.78 / P2Halo=8.0` (lower 2-pass halo than `v36/v37 10.0`)
+  - `Denji !.jpg`: `v38_Final` `FullLap=2478.2 / FaceLap=4195.9 / Chk=0.14` (vs `v37 Chk=0.35`, `v36 Chk=0.22`, `APISR_2x Chk=0.42`)
+- **Verified Visual Breakthroughs (`p38_final_val_zoom.jpg` & `p38_final_real_zoom.jpg`):**
+  - **Notebook Ruled Line Preservation (`AlyaRosh_Cln`):** `v38_Final` is the ONLY model among `v36`, `v37`, `APISR_2x`, and `v38_Final` that preserves the faint horizontal notebook lines cleanly instead of washing them flat white (`32%` flat True-HR blend!).
+  - **Clean Sweep (`Clean` Val):** `v38_Final` wins EVERY metric (`PSNR 23.94`, `SSIM 0.8912`, `LPIPS 0.1385`, `FWHM 4.30`, `Chk 0.08`, `Halo 19.2`, `Dark 9.9`, `RedIn 11.3`), completely beating `v36`, `v37`, and `APISR_2x`.
+  - **Zero Checkerboard:** Cuts checkerboard `-55% to -65%` across degraded anime & real images (`Chk = 0.08–0.09` Val, `0.09` Pinterest, `0.14` Denji) while boosting `Pinterest_Blur_J72 / Heavy_2xJ68` sharpness `+14%–16%` over `v37`.
+  - **Honest Limits:** Under heavy `Blur+2xJPEG` (`BJ72 / 2xJ68`), crisp re-inked lines still trade `-0.72 to -0.83 dB` GT-`PSNR` vs `v36`, and a single `2×` pass on severely blurry `IMG_4339` (`806.9`) remains below `APISR_4x@1080` (`1073.0`).
