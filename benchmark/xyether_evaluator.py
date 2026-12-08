@@ -42,11 +42,12 @@ class XyetherEvaluator:
     def evaluate_model(self, model, test_images=None):
         model.eval()
         model = model.to(self.device)
+        scale = int(getattr(model, "upscale", 2))
 
         edge_np, flat_np, line_np = self._create_synthetic_test_targets()
 
         # ==================== 1. Overshoot / Halo Test ====================
-        edge_lr = cv2.resize(edge_np, (64, 64), interpolation=cv2.INTER_AREA)
+        edge_lr = cv2.resize(edge_np, (128 // scale, 128 // scale), interpolation=cv2.INTER_AREA)
         edge_t = torch.from_numpy(edge_lr.transpose(2, 0, 1)).unsqueeze(0).to(self.device)
         edge_sr = model(edge_t).squeeze(0).permute(1, 2, 0).cpu().numpy()
 
@@ -55,7 +56,7 @@ class XyetherEvaluator:
         overshoot_val = float(max(0.0, np.max(light_side) - 0.88) * 255.0)
 
         # ==================== 2. Noise Residual Test (In = 10) ====================
-        flat_lr = cv2.resize(flat_np, (64, 64), interpolation=cv2.INTER_AREA)
+        flat_lr = cv2.resize(flat_np, (128 // scale, 128 // scale), interpolation=cv2.INTER_AREA)
         noise_sigma = 10.0 / 255.0
         np.random.seed(42)
         noisy_flat_lr = np.clip(flat_lr + np.random.normal(0, noise_sigma, flat_lr.shape), 0.0, 1.0)
@@ -67,7 +68,7 @@ class XyetherEvaluator:
         noise_reduction_pct = float(max(0.0, (1.0 - (out_noise_std / 10.0)) * 100.0))
 
         # ==================== 3. Line Depth Test ====================
-        line_lr = cv2.resize(line_np, (64, 64), interpolation=cv2.INTER_AREA)
+        line_lr = cv2.resize(line_np, (128 // scale, 128 // scale), interpolation=cv2.INTER_AREA)
         line_t = torch.from_numpy(line_lr.transpose(2, 0, 1)).unsqueeze(0).to(self.device)
         line_sr = model(line_t).squeeze(0).permute(1, 2, 0).cpu().numpy() * 255.0
 
@@ -83,7 +84,7 @@ class XyetherEvaluator:
                 if img is not None:
                     h, w = img.shape[:2]
                     crop = img[:min(h, 256), :min(w, 256)]
-                    lr_crop = cv2.resize(crop, (crop.shape[1] // 2, crop.shape[0] // 2), interpolation=cv2.INTER_CUBIC)
+                    lr_crop = cv2.resize(crop, (crop.shape[1] // scale, crop.shape[0] // scale), interpolation=cv2.INTER_CUBIC)
                     t_in = torch.from_numpy(cv2.cvtColor(lr_crop, cv2.COLOR_BGR2RGB).transpose(2, 0, 1)).float().div(255.0).unsqueeze(0).to(self.device)
                     sr_out = model(t_in).squeeze(0).permute(1, 2, 0).mul(255.0).clamp(0, 255).byte().cpu().numpy()
                     gray = cv2.cvtColor(sr_out, cv2.COLOR_RGB2GRAY)

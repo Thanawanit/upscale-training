@@ -77,6 +77,8 @@ class AnimeOTFDataset(Dataset):
         use_h264: bool = False,
         h264_direct_prob: float = 0.0,
         r5_hybrid: bool = False,
+        upscale: int = 2,
+        p39_deblur_4x: bool = False,
     ):
         self.patch_size = patch_size
         self.repeat = repeat
@@ -85,6 +87,8 @@ class AnimeOTFDataset(Dataset):
         self.use_h264 = bool(use_h264) and (_av is not None)
         self.h264_direct_prob = float(h264_direct_prob)
         self.r5_hybrid = bool(r5_hybrid)
+        self.upscale = int(upscale)
+        self.p39_deblur_4x = bool(p39_deblur_4x)
 
         data_path = Path(data_dir)
         valid_extensions = {'.png', '.jpg', '.jpeg', '.webp', '.bmp'}
@@ -108,6 +112,19 @@ class AnimeOTFDataset(Dataset):
     def _normalize_broadcast_scale(self, img: np.ndarray) -> np.ndarray:
         h, w = img.shape[:2]
         long_side = max(h, w)
+        if self.upscale == 4:
+            if long_side > 2200:
+                target_long = random.randint(1400, 2000)
+                scale = target_long / float(long_side)
+                new_w = max(self.patch_size + 16, int(round(w * scale)))
+                new_h = max(self.patch_size + 16, int(round(h * scale)))
+                img = cv2.resize(img, (new_w, new_h), interpolation=cv2.INTER_AREA)
+            elif random.random() < 0.25 and min(h, w) >= self.patch_size * 2:
+                scale = random.uniform(0.65, 0.88)
+                new_w = max(self.patch_size + 8, int(round(w * scale)))
+                new_h = max(self.patch_size + 8, int(round(h * scale)))
+                img = cv2.resize(img, (new_w, new_h), interpolation=cv2.INTER_AREA)
+            return img
         # If image is oversized 4K/6K artwork, normalize to 1080p-1440p anime broadcast resolution
         if long_side > 1600:
             target_long = random.randint(1200, 1600)
@@ -122,6 +139,26 @@ class AnimeOTFDataset(Dataset):
             new_h = max(self.patch_size + 8, int(round(h * scale)))
             img = cv2.resize(img, (new_w, new_h), interpolation=cv2.INTER_AREA)
         return img
+
+    def _select_bokeh_patch(self, img: np.ndarray, num_candidates: int = 5) -> np.ndarray:
+        """Selects soft-background/bokeh/skin crop with std nearest 18.0 (avoids solid white/flat)."""
+        h, w = img.shape[:2]
+        ps = self.patch_size
+        best_patch = None
+        best_dist = 1e9
+        max_y = max(0, (h - ps) // 4) * 4
+        max_x = max(0, (w - ps) // 4) * 4
+        for _ in range(num_candidates):
+            top = random.randint(0, max(0, max_y // 4)) * 4
+            left = random.randint(0, max(0, max_x // 4)) * 4
+            patch = img[top:top + ps, left:left + ps]
+            if patch.shape[0] != ps or patch.shape[1] != ps:
+                patch = img[:ps, :ps]
+            dist = abs(float(np.std(patch)) - 18.0)
+            if dist < best_dist:
+                best_dist = dist
+                best_patch = patch
+        return best_patch
 
     def _select_edge_rich_patch(self, img: np.ndarray, num_candidates: int = 5) -> np.ndarray:
         h, w = img.shape[:2]
@@ -209,8 +246,11 @@ class AnimeOTFDataset(Dataset):
             target_w = max(w, self.patch_size)
             img = cv2.resize(img, (target_w, target_h), interpolation=cv2.INTER_CUBIC)
 
-        # 1. Edge & Saturation-Rich Ground Truth Crop (HR Patch)
-        hr_patch = self._select_edge_rich_patch(img, num_candidates=5).copy()
+        # 1. Balanced Edge-Rich (70%) + Bokeh/Soft-Background (30% for Phase 39) HR Crop
+        if self.p39_deblur_4x and random.random() < 0.30:
+            hr_patch = self._select_bokeh_patch(img, num_candidates=5).copy()
+        else:
+            hr_patch = self._select_edge_rich_patch(img, num_candidates=5).copy()
 
         # 2. Geometric & Luma-Preserving Warm<->Cool Opponent Reflection Augmentation
         if random.random() < 0.5:
@@ -232,8 +272,8 @@ class AnimeOTFDataset(Dataset):
         # 3. Phase 27 APISR + Curve-Jitter 4-Regime Anime Degradation:
         #    (20% Clean/Mild + 30% Medium Stream + 20% Harsh Q52..74 + 30% Shuffled-Resize Curve-Jitter Multi-Codec)
         lr_patch = hr_patch.copy()
-        lr_h = self.patch_size // 2
-        lr_w = self.patch_size // 2
+        lr_h = self.patch_size // self.upscale
+        lr_w = self.patch_size // self.upscale
         regime = random.random()
 
         def apply_yuv420(im):
@@ -260,7 +300,40 @@ class AnimeOTFDataset(Dataset):
                 return _encode_h264_mem(im, crf=crf, preset="veryfast", n_frames=2)
             return _encode_h264_mem(im, crf=crf, preset="medium", n_frames=1)
 
-        if self.r5_hybrid:
+        if self.p39_deblur_4x:
+            r = random.random()
+            if r < 0.60:
+                regime_id = 2
+                if random.random() < 0.50:
+                    sig_hr = random.uniform(0.80, 1.50)
+                    lr_patch = cv2.resize(
+                        cv2.GaussianBlur(hr_patch, (5, 5), sig_hr),
+                        (lr_w, lr_h),
+                        interpolation=cv2.INTER_AREA,
+                    )
+                else:
+                    lr_patch = cv2.resize(hr_patch, (lr_w, lr_h), interpolation=cv2.INTER_AREA)
+                    sig_lr = random.uniform(0.55, 1.65)
+                    k = random.choice([3, 5])
+                    lr_patch = cv2.GaussianBlur(lr_patch, (k, k), sig_lr)
+                lr_patch = apply_codec(lr_patch, 50, 82, webp_p=0.35)
+                if random.random() < 0.55:
+                    lr_patch = apply_codec(lr_patch, 60, 82, webp_p=0.0)
+            elif r < 0.85:
+                regime_id = 1
+                lr_patch = cv2.resize(hr_patch, (lr_w, lr_h), interpolation=cv2.INTER_AREA)
+                sig = random.uniform(0.40, 0.95)
+                lr_patch = cv2.GaussianBlur(lr_patch, (3, 3), sig)
+                if self.use_h264:
+                    lr_patch = _encode_h264_mem(lr_patch, crf=random.randint(23, 32), preset="ultrafast", n_frames=1)
+                else:
+                    lr_patch = apply_codec(apply_yuv420(lr_patch), 60, 80, webp_p=0.30)
+            else:
+                regime_id = 0
+                lr_patch = cv2.resize(hr_patch, (lr_w, lr_h), interpolation=cv2.INTER_AREA)
+                if random.random() < 0.20:
+                    lr_patch = apply_codec(lr_patch, 88, 96, webp_p=0.25)
+        elif self.r5_hybrid:
             lr_patch = cv2.resize(lr_patch, (lr_w, lr_h), interpolation=cv2.INTER_AREA)
             r = random.random()
             if r < 0.30:
@@ -372,7 +445,7 @@ class AnimeOTFDataset(Dataset):
         lr_rgb = cv2.cvtColor(lr_patch, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
 
         # Subtle Sensor/Web Noise (15% chance)
-        if (not self.r5_hybrid) and random.random() < 0.15:
+        if (not self.r5_hybrid) and (not self.p39_deblur_4x) and random.random() < 0.15:
             lr_rgb = self._apply_noise(lr_rgb)
 
         hr_tensor = torch.from_numpy(hr_rgb.transpose(2, 0, 1).copy())

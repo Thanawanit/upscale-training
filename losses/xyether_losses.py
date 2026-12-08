@@ -1209,11 +1209,13 @@ class Phase23ZeroHaloAPISRTeacher(LumaGuidedAPISRTeacher):
         full_color_consolidation: bool = False,
         freq_micro_rescue: bool = False,
         unclipped: bool = False,
+        native_4x: bool = False,
     ):
         super().__init__(onnx_path=onnx_path)
         self.full_color_consolidation = full_color_consolidation
         self.freq_micro_rescue = freq_micro_rescue
         self.unclipped = unclipped
+        self.native_4x = bool(native_4x)
 
     @torch.no_grad()
     def forward(self, hr_tensor: torch.Tensor):
@@ -1224,6 +1226,24 @@ class Phase23ZeroHaloAPISRTeacher(LumaGuidedAPISRTeacher):
 
         dtype = hr_tensor.dtype
         gt_t = hr_tensor.float()
+
+        if self.native_4x:
+            lr_clean = F.avg_pool2d(gt_t, kernel_size=4, stride=4)
+            if self.torch_teacher is not None:
+                with torch.amp.autocast('cuda', enabled=(device.type == 'cuda')):
+                    ap_4x = self.torch_teacher(lr_clean).float().clamp(0.0, 1.0)
+            else:
+                lr_np = lr_clean.detach().cpu().numpy().astype('float32')
+                out_4x_np = self.ort_sess.run(None, {self.input_name: lr_np})[0]
+                ap_4x = torch.from_numpy(out_4x_np).to(device=device, dtype=torch.float32).clamp(0.0, 1.0)
+
+            sp_hr = (F.max_pool2d(gt_t, 3, 1, 1) - (-F.max_pool2d(-gt_t, 3, 1, 1))).max(dim=1, keepdim=True)[0]
+            y_hr = 0.299 * gt_t[:, 0:1] + 0.587 * gt_t[:, 1:2] + 0.114 * gt_t[:, 2:3]
+            valley = (F.avg_pool2d(y_hr, 7, 1, 3) - y_hr).clamp_min(0.0)
+            m_ink = torch.maximum(((sp_hr - 0.10) / 0.12).clamp(0.0, 1.0), ((valley - 0.05) / 0.07).clamp(0.0, 1.0))
+            tar_b = m_ink * ap_4x + (1.0 - m_ink) * gt_t
+            return tar_b.clamp(0.0, 1.0).to(dtype=dtype), m_ink.to(dtype=dtype)
+
         lr_clean = F.avg_pool2d(gt_t, kernel_size=2, stride=2)
 
         if self.torch_teacher is not None:
@@ -3142,6 +3162,182 @@ class Phase38MildBokehLoss(nn.Module):
         )
         logs = {
             "l_l1": l_l1.item(),
+            "l_sh": l_sh.item(),
+            "l_bh": l_bh.item(),
+            "l_hess": l_hess.item(),
+            "l_ang": l_ang.item(),
+            "l_chk": l_chk.item(),
+            "l_vgg": l_vgg.item(),
+        }
+        return total, logs
+
+
+class SNPatchGAN4x(nn.Module):
+    """FP32 Spectral-Normalized PatchGAN Discriminator verified in Stage 2A/2B."""
+
+    def __init__(self, in_ch: int = 3):
+        super().__init__()
+        from torch.nn.utils import spectral_norm
+
+        self.net = nn.Sequential(
+            spectral_norm(nn.Conv2d(in_ch, 64, 4, 2, 1)),
+            nn.LeakyReLU(0.2, inplace=True),
+            spectral_norm(nn.Conv2d(64, 128, 4, 2, 1)),
+            nn.LeakyReLU(0.2, inplace=True),
+            spectral_norm(nn.Conv2d(128, 256, 4, 2, 1)),
+            nn.LeakyReLU(0.2, inplace=True),
+            spectral_norm(nn.Conv2d(256, 256, 4, 1, 1)),
+            nn.LeakyReLU(0.2, inplace=True),
+            spectral_norm(nn.Conv2d(256, 1, 4, 1, 1)),
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.net(x)
+
+
+class Phase39Native4xDeBlurLoss(nn.Module):
+    """
+    Phase 39 Native 4x Loss (`B5_DeBlur3500` Stage 2B Winner):
+    - Uses LineArt-Selective Oracle Mask `m_ink` (from true HR only) to enforce APISR 4x crispness on
+      real ink/eyelash contours (`w_sh=4.50`) while locking flat/bokeh/foliage areas to 100% True-HR
+      (`w_flat_hr=1.40`), removing APISR bush blotches.
+    - Combines dual 2x2 + 4x4 flat checkerboard suppression (`w_chk=1.80`), 4-dir Hessian (`w_hess=1.70`),
+      tangent angle continuity (`w_ang=1.20`), bright halo clamp (`w_bh=1.40`), and VGG19[:28] (`w_vgg=0.80`).
+    """
+
+    def __init__(
+        self,
+        w_l1: float = 0.35,
+        w_flat_hr: float = 1.40,
+        w_sh: float = 4.50,
+        w_bh: float = 1.40,
+        w_hess: float = 1.70,
+        w_ang: float = 1.20,
+        w_chk: float = 1.80,
+        w_vgg: float = 0.80,
+        dark_boost: float = 0.25,
+    ):
+        super().__init__()
+        self.w_l1 = float(w_l1)
+        self.w_flat_hr = float(w_flat_hr)
+        self.w_sh = float(w_sh)
+        self.w_bh = float(w_bh)
+        self.w_hess = float(w_hess)
+        self.w_ang = float(w_ang)
+        self.w_chk = float(w_chk)
+        self.w_vgg = float(w_vgg)
+        self.dark_boost = float(dark_boost)
+        self.vgg28 = None
+        self.register_buffer("mean", torch.tensor([0.485, 0.456, 0.406]).view(1, 3, 1, 1))
+        self.register_buffer("std", torch.tensor([0.229, 0.224, 0.225]).view(1, 3, 1, 1))
+
+    def _lazy_init_vgg28(self, device: torch.device) -> None:
+        if self.vgg28 is not None or self.w_vgg <= 0.0:
+            return
+        from torchvision.models import vgg19, VGG19_Weights
+
+        vgg = vgg19(weights=VGG19_Weights.IMAGENET1K_V1).features[:28].eval().to(device)
+        for p in vgg.parameters():
+            p.requires_grad_(False)
+        self.vgg28 = vgg
+
+    def forward(
+        self,
+        pred: torch.Tensor,
+        tar_b: torch.Tensor,
+        gt_b: torch.Tensor,
+        lr_b: torch.Tensor,
+        edge_zone: torch.Tensor = None,
+        regime: torch.Tensor = None,
+        warmstart_out: torch.Tensor = None,
+        warmstart_weight: float = 0.0,
+    ):
+        pf = pred.float().clamp(0.0, 1.0)
+        af = tar_b.float()
+        hrf = gt_b.float()
+
+        with torch.no_grad():
+            if edge_zone is not None:
+                m_ink = edge_zone.float()
+            else:
+                sp_hr = (F.max_pool2d(hrf, 3, 1, 1) - (-F.max_pool2d(-hrf, 3, 1, 1))).max(dim=1, keepdim=True)[0]
+                y_hr = 0.299 * hrf[:, 0:1] + 0.587 * hrf[:, 1:2] + 0.114 * hrf[:, 2:3]
+                valley = (F.avg_pool2d(y_hr, 7, 1, 3) - y_hr).clamp_min(0.0)
+                m_ink = torch.maximum(((sp_hr - 0.10) / 0.12).clamp(0.0, 1.0), ((valley - 0.05) / 0.07).clamp(0.0, 1.0))
+
+            y_af = 0.299 * af[:, 0:1] + 0.587 * af[:, 1:2] + 0.114 * af[:, 2:3]
+            w_dark = 1.0 + self.dark_boost * (y_af < 0.25).float()
+            max5 = F.max_pool2d(af, 5, 1, 2)
+            max3 = F.max_pool2d(af, 3, 1, 1)
+            min3 = -F.max_pool2d(-af, 3, 1, 1)
+            span = (max3 - min3).max(dim=1, keepdim=True)[0]
+            m_edge = ((span - 0.035) / 0.055).clamp(0.0, 1.0)
+
+        l_l1 = ((pf - af).abs() * w_dark).mean()
+        l_flat_hr = ((pf - hrf).abs() * (1.0 - m_ink)).mean()
+
+        gpx = (pf[:, :, :, 1:] - pf[:, :, :, :-1]).abs()
+        gtx = (af[:, :, :, 1:] - af[:, :, :, :-1]).abs()
+        gpy = (pf[:, :, 1:, :] - pf[:, :, :-1, :]).abs()
+        gty = (af[:, :, 1:, :] - af[:, :, :-1, :]).abs()
+        mx = torch.maximum(m_ink[:, :, :, 1:], m_ink[:, :, :, :-1])
+        my = torch.maximum(m_ink[:, :, 1:, :], m_ink[:, :, :-1, :])
+        l_sh = (F.relu(gtx - gpx) * mx).mean() + (F.relu(gty - gpy) * my).mean()
+
+        l_bh = F.relu(pf - max5 - 0.008).mean()
+        l_hess = (
+            Phase37CleanInkGANLoss._hess_4dir_1ch(pf[:, 0:1], af[:, 0:1], m_edge)
+            + Phase37CleanInkGANLoss._hess_4dir_1ch(pf[:, 1:2], af[:, 1:2], m_edge)
+            + Phase37CleanInkGANLoss._hess_4dir_1ch(pf[:, 2:3], af[:, 2:3], m_edge)
+        ) / 3.0
+
+        gxp = pf[:, :, 1:-1, 2:] - pf[:, :, 1:-1, :-2]
+        gyp = pf[:, :, 2:, 1:-1] - pf[:, :, :-2, 1:-1]
+        gxt = af[:, :, 1:-1, 2:] - af[:, :, 1:-1, :-2]
+        gyt = af[:, :, 2:, 1:-1] - af[:, :, :-2, 1:-1]
+        mp = torch.sqrt(gxp ** 2 + gyp ** 2 + 1e-6)
+        mt = torch.sqrt(gxt ** 2 + gyt ** 2 + 1e-6)
+        cos_s = ((gxp * gxt + gyp * gyt) / (mp * mt)).clamp(-1.0, 1.0)
+        with torch.no_grad():
+            ew = ((mt - 0.06) / 0.12).clamp(0.0, 1.0)
+        l_ang = ((1.0 - cos_s) * ew).sum() / ew.sum().clamp_min(1.0)
+
+        c00, c01, c10, c11 = pf[:, :, 0::2, 0::2], pf[:, :, 0::2, 1::2], pf[:, :, 1::2, 0::2], pf[:, :, 1::2, 1::2]
+        t00, t01, t10, t11 = af[:, :, 0::2, 0::2], af[:, :, 0::2, 1::2], af[:, :, 1::2, 0::2], af[:, :, 1::2, 1::2]
+        with torch.no_grad():
+            fm2 = (((t00 - t01).abs() + (t00 - t10).abs() + (t11 - t01).abs() + (t11 - t10).abs()) < 0.03).float()
+        l_chk2 = (((c00 - c01).abs() + (c00 - c10).abs() + (c11 - c01).abs() + (c11 - c10).abs()) * fm2).mean()
+        p4x = (pf[:, :, :, 1:] - pf[:, :, :, :-1]).abs()
+        p4y = (pf[:, :, 1:, :] - pf[:, :, :-1, :]).abs()
+        a4x = (af[:, :, :, 1:] - af[:, :, :, :-1]).abs()
+        a4y = (af[:, :, 1:, :] - af[:, :, :-1, :]).abs()
+        with torch.no_grad():
+            fm4x = (F.max_pool2d(a4x, 3, 1, 1) < 0.025).float()
+            fm4y = (F.max_pool2d(a4y, 3, 1, 1) < 0.025).float()
+        l_chk4 = (p4x[:, :, :, 3::4] * fm4x[:, :, :, 3::4]).mean() + (p4y[:, :, 3::4, :] * fm4y[:, :, 3::4, :]).mean()
+        l_chk = l_chk2 + l_chk4
+
+        if self.w_vgg > 0.0:
+            self._lazy_init_vgg28(pf.device)
+            m_t = self.mean.to(pf.device)
+            s_t = self.std.to(pf.device)
+            l_vgg = F.l1_loss(self.vgg28((pf - m_t) / s_t), self.vgg28((af - m_t) / s_t))
+        else:
+            l_vgg = pf.new_tensor(0.0)
+
+        total = (
+            self.w_l1 * l_l1
+            + self.w_flat_hr * l_flat_hr
+            + self.w_sh * l_sh
+            + self.w_bh * l_bh
+            + self.w_hess * l_hess
+            + self.w_ang * l_ang
+            + self.w_chk * l_chk
+            + self.w_vgg * l_vgg
+        )
+        logs = {
+            "l_l1": l_l1.item(),
+            "l_flat": l_flat_hr.item(),
             "l_sh": l_sh.item(),
             "l_bh": l_bh.item(),
             "l_hess": l_hess.item(),

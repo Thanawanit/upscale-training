@@ -403,4 +403,104 @@ class XyetherLineFlowMSNet(XyetherLineFlowP35Net):
         return torch.clamp(torch.cat([G_n + RG_n, G_n, G_n + BG_n], dim=1), 0.0, 1.0)
 
 
+class XyetherLineFlow4xResConvNet(nn.Module):
+    """
+    Phase 39 Native 4x Architecture (`T6_ResConv_2x2` Resize-Conv Tail, 609,103 params, 1.20 MB FP16 ONNX):
+    - Shares the exact 8B 56ch HalfStrip + Multi-Scale context backbone (91 tensors) with XyetherLineFlowMSNet
+      for 100% own-lineage warm-start from XyetherLineFlow_v38_Final.pth.
+    - Replaces PixelShuffle(4) with spatial-context 2x2 Nearest + Conv3x3 PReLU cascade (56->24->24->12->3)
+      over a Bilinear 4x global skip, eliminating 4x4 subpixel checkerboards while running ~8x faster than APISR_4x.
+    """
+    def __init__(
+        self,
+        num_in_ch: int = 3,
+        num_out_ch: int = 3,
+        num_feat: int = 56,
+        num_blocks: int = 8,
+        upscale: int = 4,
+        ms_ch=(32, 48),
+    ):
+        super().__init__()
+        self.upscale = upscale
+        self.head = nn.Sequential(
+            nn.Conv2d(num_in_ch, num_feat, 3, 1, 1),
+            nn.PReLU(num_parameters=num_feat, init=0.2),
+        )
+        self.blocks = nn.ModuleList([
+            LineFlowBlock(
+                dim=num_feat,
+                strip_k=9,
+                dilation=(2 if (i % 2 == 1) else 1),
+                res_scale=0.25,
+                use_strip=(i % 2 == 1),
+            )
+            for i in range(num_blocks)
+        ])
+        tap_indices = list(range(1, num_blocks, 2))
+        if (num_blocks - 1) not in tap_indices:
+            tap_indices.append(num_blocks - 1)
+        self.tap_set = set(tap_indices)
+        self.fusion = nn.Sequential(
+            nn.Conv2d(num_feat * len(tap_indices), num_feat, 1, 1, 0),
+            nn.PReLU(num_parameters=num_feat, init=0.2),
+            nn.Conv2d(num_feat, num_feat, 3, 1, 1),
+        )
+        self.out_gate = nn.Sequential(
+            nn.Conv2d(num_feat, num_feat, 1, 1, 0),
+            nn.Sigmoid(),
+        )
+        m1, m2 = ms_ch
+        self.ms_down1 = nn.Sequential(
+            nn.Conv2d(num_feat, m1, 3, 2, 1),
+            nn.PReLU(m1, init=0.2),
+            nn.Conv2d(m1, m1, 3, 1, 1),
+            nn.PReLU(m1, init=0.2),
+        )
+        self.ms_down2 = nn.Sequential(
+            nn.Conv2d(m1, m2, 3, 2, 1),
+            nn.PReLU(m2, init=0.2),
+            nn.Conv2d(m2, m2, 3, 1, 1),
+            nn.PReLU(m2, init=0.2),
+        )
+        self.ms_up1 = nn.Sequential(
+            nn.Conv2d(m2 + m1, m1, 3, 1, 1),
+            nn.PReLU(m1, init=0.2),
+        )
+        self.ms_out = nn.Conv2d(m1, num_feat, 1, 1, 0)
+        nn.init.zeros_(self.ms_out.weight)
+        nn.init.zeros_(self.ms_out.bias)
+
+        self.tail = nn.Sequential(
+            nn.Upsample(scale_factor=2, mode="nearest"),
+            nn.Conv2d(num_feat, 24, 3, 1, 1),
+            nn.PReLU(24, init=0.2),
+            nn.Conv2d(24, 24, 3, 1, 1),
+            nn.PReLU(24, init=0.2),
+            nn.Upsample(scale_factor=2, mode="nearest"),
+            nn.Conv2d(24, 12, 3, 1, 1),
+            nn.PReLU(12, init=0.2),
+            nn.Conv2d(12, num_out_ch, 3, 1, 1),
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        base = F.interpolate(x, scale_factor=self.upscale, mode="bilinear", align_corners=False)
+        f0 = self.head(x)
+        h = f0
+        taps = []
+        for i, blk in enumerate(self.blocks):
+            h = blk(h)
+            if i in self.tap_set:
+                taps.append(h)
+        fused = self.fusion(torch.cat(taps, dim=1))
+        d1 = self.ms_down1(fused)
+        d2 = self.ms_down2(d1)
+        u1 = self.ms_up1(
+            torch.cat([F.interpolate(d2, size=d1.shape[-2:], mode="bilinear", align_corners=False), d1], dim=1)
+        )
+        ms_res = self.ms_out(F.interpolate(u1, size=fused.shape[-2:], mode="bilinear", align_corners=False))
+        feat = fused * self.out_gate(fused) + f0 + ms_res
+        return torch.clamp(base + self.tail(feat), 0.0, 1.0)
+
+
+
 
