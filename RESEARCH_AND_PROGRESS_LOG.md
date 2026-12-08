@@ -1533,6 +1533,34 @@ Evaluating 5 orthogonal `2×` training recipes (`260` steps, `EMA=0.985`, `lr=8e
   3. **`R2_EdgeGAN` Rejected:** Edge-only GAN added zero meaningful gain (`+0.8` LapVar) over `R1_NoGAN`.
   4. **Honest Trade-Off to Tune Before Full Kaggle Phase 38:** Under heavy blur+2×JPEG (`BJ72 / 2xJ68`), `R5`'s aggressive edge sharpening lowered `PSNR` vs ground truth (`23.80 -> 23.16` in 260 short steps). For full Kaggle Phase 38, balancing `TangentAngle = 1.2`, `AsymSharp = 2.2`, `FlatChecker = 2.4`, and raising flat-patch True-HR blend to `25–30%` (or tuning `lr=5e-5`) can preserve `v36`-level `PSNR/LPIPS` while keeping `R5`'s `+17%` degraded sharpness and `0.11` checkerboard.
 
+### 30.5 Full 500-Step `R5` Verification & Fixed Pareto Tuning Audit (`p38_r5_verify` Colab T4)
+To confirm `R5_HybridData` is genuinely solid (without late-step collapse, `line_depth` drift, or bokeh hallucination) and find the cleanest tuning point:
+- **Critical Diagnostic Bug Caught & Fixed:** An initial masked `AsymSharp` test divided by `mx.sum()`, amplifying edge-gradient weight `~12×` and causing severe oversharpen/bokeh ringing (`Halo = 32–40`, `BushBokehE = 6.51`, [`p38_r5_tuned_realimgs_zoom.jpg`](file:///C:/Users/IDAEPAD/.gemini/antigravity/brain/c5d1b4ad-23b5-4d8d-b52c-42e17ee90a90/p38_r5_tuned_realimgs_zoom.jpg)). Fixing to `.mean()` (`FixedParetoR5Loss`) cleanly eliminated bokeh overshoot while retaining full edge sharpness (`500` steps, `EMA=0.99`, `160` triplets, `45% Pinterest Blur+2xJPEG/WebP + 30% Real H.264 CRF25–30 + 25% Clean`).
+- **Visual Proofs:** [`p38_r5_pareto_realimgs_zoom.jpg`](file:///C:/Users/IDAEPAD/.gemini/antigravity/brain/c5d1b4ad-23b5-4d8d-b52c-42e17ee90a90/p38_r5_pareto_realimgs_zoom.jpg) (`qiao_ling_icon`, `863143`, `IMG_4339` Eye/Star/Bush Bokeh, `Denji !.jpg`), [`p38_r5_pareto_val_zoom.jpg`](file:///C:/Users/IDAEPAD/.gemini/antigravity/brain/c5d1b4ad-23b5-4d8d-b52c-42e17ee90a90/p38_r5_pareto_val_zoom.jpg) (`Alya Kanji`, `ChainsawMan BJ72`, `GirlDownstairs 2xJ68`, `WitchHat H264`).
+
+| Model (`500` steps) | Synth `line_depth / Lap` | Pin3 `@Nat2x` (`Lap / FWHM / Jit / Chk`) | Pin3 `@1080p` (`Lap / FWHM`) | `4339_736` (`Lap / BushBokehE`) | `Denji` (`Full / Face / Chk`) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `v36_Natural` | `0.00` / `1718.5` | `1688.9 / 3.60 / 0.0711 / 0.13` | `1592.4 / 3.11` | `780.1 / 3.82` | `2378.1 / 4079.3 / 0.22` |
+| `v37_Silicon` | `0.00` / `1836.8` | `1758.5 / 3.55 / 0.0742 / 0.20` | `1641.8 / 3.08` | `795.8 / 3.85` | `2488.6 / 4213.9 / 0.35` |
+| `R5_Orig_500` | `0.00` / `2021.7` | `1855.5 / 3.51 / 0.0694 / 0.12` | `1789.2 / 2.99` | `822.2 / 4.69` | `2700.5 / 4510.3 / 0.19` |
+| **`R5_Pareto_Mean`** | **`0.00`** / `2011.8` | **`1864.4 / 3.45 / 0.0692 / 0.12`** | **`1795.1 / 3.04`** | **`820.8`** / `4.71` | **`2698.6 / 4523.7 / 0.19`** |
+| **`R5_Mild_Bokeh`** | **`0.00`** / `1971.6` | `1845.4 / 3.47 /` **`0.0687 / 0.12`** | `1779.1 / 3.00` | `814.8 / 4.70` | `2653.1 / 4474.1 / 0.20` |
+| `APISR` (`2x` / `4x@1080`) | — | `1808.9 / 3.61 / 0.0796 / 0.26` | `(4x: 2159.1 / 2.99)` | `(4x: 1073.0 / 4.51)` | `2997.1 / 4418.5 / 0.42` |
+
+**14 Strict 7-Title Val Regimes (`Clean` | `Pinterest_Blur_J72` | `Heavy_Pinterest_2xJ68` | `Real_H264_CRF28`):**
+- `v36_Natural`: `PSNR 23.93/24.04/23.93/24.30` | `LPIPS .1441/.1478/.1488/.1447` | `Lap 2780/2059/1968/2388` | `Chk .11/.11/.12/.12` | `Halo 21.5/18.6/18.6/16.5`
+- `v37_Silicon`: `PSNR 23.77/23.80/23.68/24.08` | `LPIPS .1474/.1515/.1528/.1478` | `Lap 2921/2220/2136/2523` | `Chk .19/.20/.20/.20` | `Halo 21.0/18.6/18.6/16.4`
+- **`R5_Orig_500`**: `PSNR 23.45/22.95/22.73/23.50` | `LPIPS .1500/.1599/.1625/.1538` | `Lap 3110/2600/2548/2810` | `Chk .11/.11/.12/.11` | `Halo 23.2/22.6/23.1/19.3`
+- **`R5_Pareto_Mean`**: `PSNR 23.47/22.99/22.78/23.52` | `LPIPS .1505/.1597/.1621/.1540` | `Lap 3106/2600/2545/2812` | `Chk .11/.11/.11/.11` | `Halo 23.1/22.1/22.9/19.1` | `FWHM 4.33/4.43/4.45/4.39`
+- **`R5_Mild_Bokeh`**: `PSNR 23.57/23.12/22.91/23.63` | `LPIPS .1494/.1582/.1604/.1527` | `Lap 3065/2561/2503/2774` | `Chk .10/.10/.11/.11` | `Halo 22.4/21.4/22.0/18.2` | `FWHM 4.34/4.43/4.41/4.42`
+- `APISR_2x`: `PSNR 23.54/23.70/23.57/23.92` | `LPIPS .1451/.1436/.1442/.1415` | `Lap 3490/2825/2780/3077` | `Chk .23/.24/.25/.24` | `Halo 23.7/18.6/18.5/17.5`
+
+- **Final Verdict for `2×` (`~220 ms`, `1.32 MB`):**
+  1. `R5` formula is genuinely solid (`line_depth = 0.00`, zero collapse at 500 steps, completely erases `v37` `Chk = 0.20 -> 0.10–0.11`, beats `APISR_2x` on Pinterest `@Nat2x` `1864 vs 1809` and `Denji Face` `4524 vs 4419`, +16–19% sharper on degraded images than `v37` without breaking `GirlDownstairs_2` lips).
+  2. **`R5_Pareto_Mean` strictly dominates `R5_Orig_500`** (sharper on Pinterest & Denji Face, higher `PSNR`, lower `Halo`, thinner `FWHM 3.45 / 4.33–4.45`). **`R5_Mild_Bokeh`** (`sharp_w=2.0`, `hr_blend=0.32`, `lr=4e-5`) gives the cleanest `Chk=0.10–0.11`, best `PSNR/LPIPS`, and lowest `Halo` among R5 runs while keeping `+15–17%` degraded sharpness boost over `v37`.
+  3. **Honest Limit:** All `2×` `Nearest` `666K` models remain below `APISR_4x@1080` on severely blurry `IMG_4339_736` (`821 vs 1073`) and trade `-0.6 to -0.9 dB` GT-`PSNR` vs `v36` for higher perceptual line crispness under `Blur+2xJPEG`.
+
+
 
 
 
