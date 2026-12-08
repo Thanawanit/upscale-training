@@ -76,6 +76,7 @@ class AnimeOTFDataset(Dataset):
         clean_prob: float = 0.20,
         use_h264: bool = False,
         h264_direct_prob: float = 0.0,
+        r5_hybrid: bool = False,
     ):
         self.patch_size = patch_size
         self.repeat = repeat
@@ -83,6 +84,7 @@ class AnimeOTFDataset(Dataset):
         self.clean_prob = float(clean_prob)
         self.use_h264 = bool(use_h264) and (_av is not None)
         self.h264_direct_prob = float(h264_direct_prob)
+        self.r5_hybrid = bool(r5_hybrid)
 
         data_path = Path(data_dir)
         valid_extensions = {'.png', '.jpg', '.jpeg', '.webp', '.bmp'}
@@ -258,7 +260,28 @@ class AnimeOTFDataset(Dataset):
                 return _encode_h264_mem(im, crf=crf, preset="veryfast", n_frames=2)
             return _encode_h264_mem(im, crf=crf, preset="medium", n_frames=1)
 
-        if regime < t_clean:
+        if self.r5_hybrid:
+            lr_patch = cv2.resize(lr_patch, (lr_w, lr_h), interpolation=cv2.INTER_AREA)
+            r = random.random()
+            if r < 0.30:
+                regime_id = 1
+                sig = random.uniform(0.35, 0.90)
+                lr_patch = cv2.GaussianBlur(lr_patch, (3, 3), sig)
+                if self.use_h264:
+                    lr_patch = _encode_h264_mem(lr_patch, crf=random.randint(25, 30), preset="ultrafast", n_frames=1)
+                else:
+                    lr_patch = apply_codec(apply_yuv420(lr_patch), 62, 82, webp_p=0.30)
+            elif r < 0.75:
+                regime_id = 2
+                sig = random.uniform(0.45, 1.25)
+                k = random.choice([3, 5])
+                lr_patch = cv2.GaussianBlur(lr_patch, (k, k), sig)
+                lr_patch = apply_codec(lr_patch, 58, 85, webp_p=0.35)
+                if random.random() < 0.40:
+                    lr_patch = apply_codec(lr_patch, 66, 85, webp_p=0.0)
+            else:
+                regime_id = 0
+        elif regime < t_clean:
             regime_id = 0
             # Clean / Mild regime
             if random.random() < 0.45:
@@ -349,7 +372,7 @@ class AnimeOTFDataset(Dataset):
         lr_rgb = cv2.cvtColor(lr_patch, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
 
         # Subtle Sensor/Web Noise (15% chance)
-        if random.random() < 0.15:
+        if (not self.r5_hybrid) and random.random() < 0.15:
             lr_rgb = self._apply_noise(lr_rgb)
 
         hr_tensor = torch.from_numpy(hr_rgb.transpose(2, 0, 1).copy())

@@ -47,6 +47,7 @@ from losses.xyether_losses import (
     Phase35SharpColoredVectorLoss,
     Phase36NaturalRGBVectorLoss,
     Phase37CleanInkGANLoss,
+    Phase38MildBokehLoss,
     VGGPerceptualLoss,
 )
 
@@ -229,6 +230,7 @@ def train_p23(args) -> None:
     is_p32 = args.loss_version >= 32
     is_p33 = args.loss_version >= 33
     is_p37 = args.loss_version >= 37
+    is_p38 = args.loss_version >= 38
     print(f"Phase {args.loss_version} Training | arch={args.arch} | device={device} | scratch_init={not resuming}")
     if device.type == "cuda":
         torch.backends.cudnn.benchmark = True
@@ -244,11 +246,14 @@ def train_p23(args) -> None:
         patch_size=args.patch_size,
         repeat=40,
         return_regime=is_p28,
-        clean_prob=(0.22 if is_p33 else (0.25 if is_p31 else (0.30 if is_p30 else 0.20))),
+        clean_prob=(0.25 if is_p38 else (0.22 if is_p33 else (0.25 if is_p31 else (0.30 if is_p30 else 0.20)))),
         use_h264=is_p32,
         h264_direct_prob=(0.50 if is_p33 else 0.0),
+        r5_hybrid=is_p38,
     )
-    if is_p32:
+    if is_p38:
+        print("Dataset R5_HybridData Active (25% Clean / 30% H.264 CRF25-30 / 45% Pinterest Blur+JPEG/WebP)")
+    elif is_p32:
         print(f"Dataset Real H.264 (PyAV libx264) Active: {dataset.use_h264} | direct_prob={dataset.h264_direct_prob:.2f}")
     dataloader = DataLoader(
         dataset,
@@ -382,7 +387,9 @@ def train_p23(args) -> None:
         freq_micro_rescue=(args.loss_version == 27 or args.loss_version == 28),
         unclipped=is_p29,
     ).to(device)
-    if args.loss_version >= 37:
+    if args.loss_version >= 38:
+        criterion = Phase38MildBokehLoss().to(device)
+    elif args.loss_version >= 37:
         criterion = Phase37CleanInkGANLoss().to(device)
     elif args.loss_version >= 36:
         criterion = Phase36NaturalRGBVectorLoss().to(device)
@@ -475,6 +482,10 @@ def train_p23(args) -> None:
 
         with torch.no_grad():
             tar_b, edge_zone = teacher(gt_b)
+            if is_p38:
+                sp = (F.max_pool2d(tar_b, 3, 1, 1) - (-F.max_pool2d(-tar_b, 3, 1, 1))).max(dim=1, keepdim=True)[0]
+                is_e = ((sp - 0.055) / 0.04).clamp(0.0, 1.0)
+                tar_b = is_e * tar_b + (1.0 - is_e) * (0.68 * tar_b + 0.32 * gt_b)
             warmstart_out = None
             ws_weight = 0.0
             if warmstart_model is not None and args.warmstart_iters > 0 and step <= args.warmstart_iters:
@@ -505,6 +516,8 @@ def train_p23(args) -> None:
         optimizer.zero_grad(set_to_none=True)
         with torch.amp.autocast("cuda", enabled=(device.type == "cuda" and args.use_amp)):
             pred = model(lr_b)
+            if is_p38:
+                pred = pred.clamp(0.0, 1.0)
             if is_p28:
                 loss_main, metrics = criterion(
                     pred,

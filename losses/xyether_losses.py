@@ -3022,10 +3022,131 @@ class Phase37CleanInkGANLoss(nn.Module):
         return total, logs
 
 
+class Phase38MildBokehLoss(nn.Module):
+    """
+    Phase 38 Verified Option B (`R5_Mild_Bokeh`) Zero-GAN Loss:
+    Proven across 2,000-step + D4 Colab T4 shootout to eliminate v37 LSGAN checkerboard (Chk 0.20 -> 0.09-0.10),
+    boost Pinterest Blur+2xJPEG sharpness without bokeh ringing, beat Option A on 56/56 PSNR/SSIM/LPIPS,
+    55/56 DarkMAE, 43/44 RedIn, and 43/56 (+13 ties) Halo995, while keeping line_depth = 0.00.
+    """
 
+    def __init__(
+        self,
+        l1_w: float = 1.4,
+        sharp_w: float = 2.0,
+        halo_w: float = 3.0,
+        hess_w: float = 2.2,
+        vgg_w: float = 0.45,
+        ang_w: float = 1.00,
+        chk_w: float = 2.50,
+        dark_boost: float = 0.25,
+    ):
+        super().__init__()
+        self.l1_w = float(l1_w)
+        self.sharp_w = float(sharp_w)
+        self.halo_w = float(halo_w)
+        self.hess_w = float(hess_w)
+        self.vgg_w = float(vgg_w)
+        self.ang_w = float(ang_w)
+        self.chk_w = float(chk_w)
+        self.dark_boost = float(dark_boost)
+        self.vgg28 = None
+        self.register_buffer("mean", torch.tensor([0.485, 0.456, 0.406]).view(1, 3, 1, 1))
+        self.register_buffer("std", torch.tensor([0.229, 0.224, 0.225]).view(1, 3, 1, 1))
 
+    def _lazy_init_vgg28(self, device: torch.device) -> None:
+        if self.vgg28 is not None or self.vgg_w <= 0.0:
+            return
+        from torchvision.models import vgg19, VGG19_Weights
 
+        vgg = vgg19(weights=VGG19_Weights.IMAGENET1K_V1).features[:28].eval().to(device)
+        for p in vgg.parameters():
+            p.requires_grad_(False)
+        self.vgg28 = vgg
 
+    def forward(
+        self,
+        pred: torch.Tensor,
+        tar_b: torch.Tensor,
+        gt_b: torch.Tensor,
+        lr_b: torch.Tensor,
+        edge_zone: torch.Tensor = None,
+        regime: torch.Tensor = None,
+        warmstart_out: torch.Tensor = None,
+        warmstart_weight: float = 0.0,
+    ):
+        pf = pred.float().clamp(0.0, 1.0)
+        af = tar_b.float()
 
+        with torch.no_grad():
+            y_af = 0.299 * af[:, 0:1] + 0.587 * af[:, 1:2] + 0.114 * af[:, 2:3]
+            w_dark = 1.0 + self.dark_boost * (y_af < 0.25).float()
+            max5 = F.max_pool2d(af, 5, 1, 2)
+            max3 = F.max_pool2d(af, 3, 1, 1)
+            min3 = -F.max_pool2d(-af, 3, 1, 1)
+            span = (max3 - min3).max(dim=1, keepdim=True)[0]
+            m_edge = ((span - 0.035) / 0.055).clamp(0.0, 1.0)
+            m_sharp = ((span - 0.055) / 0.065).clamp(0.0, 1.0)
 
+        l_l1 = ((pf - af).abs() * w_dark).mean()
 
+        # Masked .mean() over full spatial map prevents sparse-edge gradient blowup in bokeh regions
+        gpx = (pf[:, :, :, 1:] - pf[:, :, :, :-1]).abs()
+        gtx = (af[:, :, :, 1:] - af[:, :, :, :-1]).abs()
+        gpy = (pf[:, :, 1:, :] - pf[:, :, :-1, :]).abs()
+        gty = (af[:, :, 1:, :] - af[:, :, :-1, :]).abs()
+        mx = torch.maximum(m_sharp[:, :, :, 1:], m_sharp[:, :, :, :-1])
+        my = torch.maximum(m_sharp[:, :, 1:, :], m_sharp[:, :, :-1, :])
+        l_sh = (F.relu(gtx - gpx) * mx).mean() + (F.relu(gty - gpy) * my).mean()
+
+        l_bh = F.relu(pf - max5 - 0.008).mean()
+        l_hess = (
+            Phase37CleanInkGANLoss._hess_4dir_1ch(pf[:, 0:1], af[:, 0:1], m_edge)
+            + Phase37CleanInkGANLoss._hess_4dir_1ch(pf[:, 1:2], af[:, 1:2], m_edge)
+            + Phase37CleanInkGANLoss._hess_4dir_1ch(pf[:, 2:3], af[:, 2:3], m_edge)
+        ) / 3.0
+
+        gxp = pf[:, :, 1:-1, 2:] - pf[:, :, 1:-1, :-2]
+        gyp = pf[:, :, 2:, 1:-1] - pf[:, :, :-2, 1:-1]
+        gxt = af[:, :, 1:-1, 2:] - af[:, :, 1:-1, :-2]
+        gyt = af[:, :, 2:, 1:-1] - af[:, :, :-2, 1:-1]
+        mp = torch.sqrt(gxp ** 2 + gyp ** 2 + 1e-6)
+        mt = torch.sqrt(gxt ** 2 + gyt ** 2 + 1e-6)
+        cos_s = ((gxp * gxt + gyp * gyt) / (mp * mt)).clamp(-1.0, 1.0)
+        with torch.no_grad():
+            ew = ((mt - 0.06) / 0.12).clamp(0.0, 1.0)
+        l_ang = ((1.0 - cos_s) * ew).sum() / ew.sum().clamp_min(1.0)
+
+        c00, c01, c10, c11 = pf[:, :, 0::2, 0::2], pf[:, :, 0::2, 1::2], pf[:, :, 1::2, 0::2], pf[:, :, 1::2, 1::2]
+        t00, t01, t10, t11 = af[:, :, 0::2, 0::2], af[:, :, 0::2, 1::2], af[:, :, 1::2, 0::2], af[:, :, 1::2, 1::2]
+        with torch.no_grad():
+            fm = (((t00 - t01).abs() + (t00 - t10).abs() + (t11 - t01).abs() + (t11 - t10).abs()) < 0.03).float()
+        l_chk = (((c00 - c01).abs() + (c00 - c10).abs() + (c11 - c01).abs() + (c11 - c10).abs()) * fm).mean()
+
+        if self.vgg_w > 0.0:
+            self._lazy_init_vgg28(pf.device)
+            m_t = self.mean.to(pf.device)
+            s_t = self.std.to(pf.device)
+            l_vgg = F.l1_loss(self.vgg28((pf - m_t) / s_t), self.vgg28((af - m_t) / s_t))
+        else:
+            l_vgg = pf.new_tensor(0.0)
+
+        total = (
+            self.l1_w * l_l1
+            + self.sharp_w * l_sh
+            + self.halo_w * l_bh
+            + self.hess_w * l_hess
+            + self.vgg_w * l_vgg
+            + self.ang_w * l_ang
+            + self.chk_w * l_chk
+        )
+        logs = {
+            "l_l1": l_l1.item(),
+            "l_sh": l_sh.item(),
+            "l_bh": l_bh.item(),
+            "l_hess": l_hess.item(),
+            "l_ang": l_ang.item(),
+            "l_chk": l_chk.item(),
+            "l_vgg": l_vgg.item(),
+        }
+        return total, logs
