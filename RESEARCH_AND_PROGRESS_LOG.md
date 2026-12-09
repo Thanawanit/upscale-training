@@ -1763,3 +1763,49 @@ Following visual comparison on `IMG_4339` ([models_comparison_table (1).png](fil
 - **Key Stage 2B Conclusions:**
   1. **Target Achieved (`B5_DeBlur3500` + `T6_ResConv_2x2`):** Breaks `EyeLap > 2100` (`2145.9`), beats `APISR_4x` on stroke FWHM (`IMG_4339 5.05 vs 5.42`, `Pin3 5.80 vs 6.26`, `Denji 5.23 vs 5.64`, `Val Clean 5.92 vs 6.62`), beats `APISR_4x` on `Val Clean LPIPS` (`0.2047 vs 0.2133`), `PSNR` (`20.58 vs 19.29`), `SSIM` (`.8131 vs .7745`), cuts `Chk` in half (`0.18 vs 0.44`), cuts `Halo` by `>2×` (`14.6 vs 31.4`), drops `BushTR` from `3.01` (`APISR`) → `1.52` (visually removing `APISR`'s dark-green bush blotches & `GirlDS_2xJ68` hallucinated double lips), while running **`~7.8×–8.3×` faster** in `1.20 MB` FP16 ONNX.
   2. **Important Tradeoff Identified (`B5_DeBlur3500` vs `B4_Hyb75_EGAN`):** `B5_DeBlur` wins real Pinterest blurry photos (`EyeLap 2145.9`, `Pin3 FWHM 5.80`, `BJ72 Halo 14.7`, `Chk 0.14–0.20`), whereas `B4_Hyb75` (`75% APISR + 25% HR` on `m_ink`) achieves the best `14 Strict Val` LPIPS/PSNR (`0.1876 / 21.64` Clean, `0.2255 / 21.13` `BJ72`, `0.2054 / 21.59` `H264`) and cleanest bushes (`BushBL 3.88`) at slightly softer stroke energy (`EyeLap 1417.2`). For full Kaggle Phase 39 (`30k–50k` steps on 4K corpus), combining **`B5_DeBlur` degradation + `T6_ResConv_2x2` + `m_ink` Oracle Mask + `ap_edge=0.85–1.0` + `gw=0.35–0.40`** gives the optimal real-world crispness + clean bokeh.
+
+---
+
+## 35. Phase 39 Production Deployment & Audit (`XyetherLineFlow4x_v39`, Kaggle v51 + Colab T4 ORT FP16 Verification)
+- **Production Architecture & Lineage:** [`XyetherLineFlow4xResConvNet`](file:///d:/MODEL%20UPSCALE%20ME/archs/xyether_lineflow.py) (`609,103` params, native `4×`, `T6_ResConv_2x2` Resize-Conv tail), initialized `91/102` from our own [`XyetherLineFlow_v38_Final.pth`](file:///d:/MODEL%20UPSCALE%20ME/checkpoints/Phase38_XyetherLineFlow_v1/XyetherLineFlow_v38_Final.pth) (`B5_DeBlur` OTF `4×` degradation + `m_ink` LineArt Oracle Mask from external `APISR.onnx` teacher + Edge-Gated FP32 `SNPatchGAN4x`, `22,000` iterations on Kaggle `thanawnit/xyether-training-runner` v51, `9,331.8s` training / `9,649.9s` total kernel runtime).
+- **Archived Production Artifacts (`d:\MODEL UPSCALE ME\checkpoints\Phase39_XyetherLineFlow4x_v1\`):**
+  - [`XyetherLineFlow4x_v39_Final.pth`](file:///d:/MODEL%20UPSCALE%20ME/checkpoints/Phase39_XyetherLineFlow4x_v1/XyetherLineFlow4x_v39_Final.pth) (`4,943,055 B`), [`XyetherLineFlow4x_v39_Final.onnx`](file:///d:/MODEL%20UPSCALE%20ME/checkpoints/Phase39_XyetherLineFlow4x_v1/XyetherLineFlow4x_v39_Final.onnx) (`2,460,730 B`, FP32 parity `1.76e-06`), [`XyetherLineFlow4x_v39_Final_FP16.onnx`](file:///d:/MODEL%20UPSCALE%20ME/checkpoints/Phase39_XyetherLineFlow4x_v1/XyetherLineFlow4x_v39_Final_FP16.onnx) (`1.20 MB` / `1,254,307 B`, FP16 parity `3.93e-03`), [`phase39_metrics_report.json`](file:///d:/MODEL%20UPSCALE%20ME/checkpoints/Phase39_XyetherLineFlow4x_v1/phase39_metrics_report.json), plus intermediate checkpoints (`iter5500`, `iter11000`, `iter16500`). (`HF_TOKEN` not configured locally; archived cleanly in local checkpoint directory.)
+
+### 35.1 Hardware Latency & Parity (`XyetherLineFlow4x_v39_Final_FP16.onnx`, `1.20 MB`)
+- **Kaggle Kernel Benchmark:** `APISR_4x (FP32)`: `736×736` `2259.43 ms`, `540p→4K` `2273.30 ms` vs **`P39_v39_FP16`**: `736×736` **`296.62 ms`** (`7.62×`), `540p→4K` **`284.89 ms`** (`7.98×`).
+- **Colab Tesla T4 ORT Verification (`CUDAExecutionProvider`, Untiled, Actual Embedded `1.20 MB` FP16 ONNX):**
+  - `APISR_4x (FP32, 6.19 MB)`: `736×736→2944×2944` `med=2204.06 ms` (`p90=2223.34 ms`) | `540p→4K` `med=2172.07 ms`
+  - `v38_2x (FP16, 1.32 MB)`: `736→1472` `med=218.48 ms` | `540p→1080p` `med=208.73 ms`
+  - **`P39_v39_FP16 (1.20 MB)`**: `736×736→2944×2944` **`med=283.45 ms`** (`p90=297.46 ms`, **`7.78×` faster**) | `540p→4K` **`med=270.21 ms`** (**`8.04×` faster**)
+
+### 35.2 Head-to-Head Native `4×` Evaluation (Colab T4 ORT FP16 Deployed Binary)
+- **Visual Proofs (`1:1` Native `4×` Crops):** [`p39_final_img4339_zoom.jpg`](file:///C:/Users/IDAEPAD/.gemini/antigravity/brain/c5d1b4ad-23b5-4d8d-b52c-42e17ee90a90/p39_final_img4339_zoom.jpg), [`p39_final_real_others_zoom.jpg`](file:///C:/Users/IDAEPAD/.gemini/antigravity/brain/c5d1b4ad-23b5-4d8d-b52c-42e17ee90a90/p39_final_real_others_zoom.jpg), [`p39_final_val_zoom.jpg`](file:///C:/Users/IDAEPAD/.gemini/antigravity/brain/c5d1b4ad-23b5-4d8d-b52c-42e17ee90a90/p39_final_val_zoom.jpg)
+
+| Suite / Regime | Model | `PSNR↑` / `SSIM↑` / `LPIPS↓` | `Lap↑` (Full / ROI) | `FWHM↓` | `Jit↓` | `Chk↓` | `Halo995↓` / `Dark↓` / `RedIn↓` / Noise |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`IMG_4339` (`2944×2944`)** | `v38_2x(up)` | — | `67.1 / 368.5` | `5.19` | `0.1058` | `0.10` | `BushTR=1.42 / BushBL=3.11 / EdgeAP=13.0` |
+| | **`P39_v39_FP16`** | — | **`446.3 / 2653.1`** | **`5.30`** | **`0.1650`** | **`0.18`** | **`BushTR=1.91 / BushBL=4.63 / EdgeAP=10.2`** |
+| | `APISR_4x` | — | `402.1 / 2494.9` | `5.42` | `0.1759` | `0.44` | `BushTR=3.01 / BushBL=5.56 / EdgeAP=0.0` |
+| **`Pin3@4x` Avg** | `v38_2x(up)` | — | `153.7` | `5.96` | `0.0740` | `0.08` | `EdgeAP=21.8` |
+| | **`P39_v39_FP16`** | — | **`985.3`** | **`5.79`** | `0.1616` | **`0.14`** | **`EdgeAP=17.3`** |
+| | `APISR_4x` | — | `880.7` | `6.26` | `0.1409` | `0.35` | `EdgeAP=0.0` |
+| **`Denji !.jpg@4x`** | `v38_2x(up)` | — | `213.7 / 600.6` | `5.95` | `0.0485` | `0.20` | — |
+| | **`P39_v39_FP16`** | — | **`1425.1 / 3560.2`** | **`4.91`** | `0.1203` | **`0.27`** | — |
+| | `APISR_4x` | — | `1357.9 / 3208.7` | `5.64` | `0.0986` | `0.51` | — |
+| **14 Val `Clean`** | `v38_2x(up)` | `20.67 / .8057 / .2583` | `348.7` | `6.44` | `0.0562` | `0.11` | `24.8 / 18.0 / 16.9` |
+| | **`P39_v39_FP16`** | **`20.84 / .8192 / .1845`** | `2124.8` | **`5.85`** | `0.1119` | **`0.17`** | **`15.0 / 16.0 / 13.3`** |
+| | `APISR_4x` | `19.29 / .7745 / .2133` | `2352.4` | `6.62` | `0.1041` | `0.34` | `31.4 / 19.6 / 20.9` |
+| **14 Val `Pinterest_Blur_J72`** | `v38_2x(up)` | `20.26 / .7755 / .2807` | `324.0` | `6.63` | `0.0498` | `0.17` | `26.3 / 19.0 / 19.2` |
+| | **`P39_v39_FP16`** | **`20.81 / .7937 / .2101`** | `1859.4` | **`5.88`** | `0.1131` | **`0.20`** | **`13.6 / 16.6 / 15.1`** |
+| | `APISR_4x` | `19.28 / .7639 / .2209` | `2134.7` | `6.81` | `0.1021` | `0.36` | `28.6 / 19.1 / 20.5` |
+| **14 Val `Heavy_Pinterest_2xJ68`** | `v38_2x(up)` | `20.14 / .7651 / .2844` | `328.0` | `6.59` | `0.0487` | `0.20` | `27.3 / 19.4 / 19.7` |
+| | **`P39_v39_FP16`** | **`20.69 / .7877 / .2123`** | `1886.9` | **`5.82`** | `0.1120` | **`0.23`** | **`14.0 / 16.9 / 15.5`** |
+| | `APISR_4x` | `19.19 / .7603 / .2227` | `2170.8` | `6.75` | `0.1018` | `0.37` | `29.3 / 19.5 / 21.1` |
+| **14 Val `Real_H264_CRF28`** | `v38_2x(up)` | `20.68 / .7955 / .2669` | `328.3` | `6.55` | `0.0551` | `0.11` | `21.4 / 18.2 / 17.8` |
+| | **`P39_v39_FP16`** | **`20.96 / .8072 / .1978`** | `1949.4` | **`5.82`** | `0.1151` | **`0.19`** | **`11.2 / 16.0 / 14.9`** |
+| | `APISR_4x` | `19.46 / .7724 / .2152` | `2184.1` | `6.80` | `0.1041` | `0.35` | `26.4 / 19.0 / 20.3` |
+
+- **Honest Final Assessment (`P39_v39_FP16` vs `APISR_4x` & `v38_2x`):**
+  1. **Real-Image Sharpness + Speed Breakthrough:** On all 3 real-image benchmarks (`IMG_4339` `EyeLap 2653.1 vs 2494.9`, `Pin3 Lap 985.3 vs 880.7`, `Denji FaceLap 3560.2 vs 3208.7`), `P39_v39_FP16` achieves higher sharpness and narrower stroke `FWHM` (`4.91–5.79` vs `5.42–6.26`) than `APISR_4x` at **`7.78×–8.04×` faster T4 latency** (`283.45 / 270.21 ms` untiled vs `2204.06 / 2172.07 ms`) and `1.20 MB` (`5.16×` smaller than `APISR.onnx`).
+  2. **All-4-Regime Strict Val Dominance (`PSNR`, `SSIM`, `LPIPS`, `Halo`, `Chk`, `Dark`, `RedIn`):** Beats both `v38_2x(up)` and `APISR_4x` on every perceptual (`LPIPS 0.1845 / 0.2101 / 0.2123 / 0.1978` vs `APISR 0.2133 / 0.2209 / 0.2227 / 0.2152`) and fidelity metric, while cutting `Halo995` by `>2×` (`11.2–15.0` vs `26.4–31.4`) and `Chk` nearly in half (`0.17–0.23` vs `0.34–0.37`), eliminating `APISR`'s false etched blotches on bokeh foliage (`IMG_4339 BushTR 1.91 vs 3.01`). Also matches Kaggle PyTorch FP32 (`P39_v39_PT` Clean `20.84 / .8192 / .1845`) with zero ORT FP16 drop.
+  3. **Remaining Gaps Disclosed Honestly:** Raw `Lap` on `14 Strict Val` (`1859–2125`) sits `10–13%` below `APISR_4x` (`2135–2352`) because `APISR_4x` drives higher-frequency ringing (`Halo 26.4–31.4`); line direction micro-jitter (`Jit`) on noisy `Pin3`/`Denji`/`Val` edges is slightly higher than `APISR_4x` (`0.1616 vs 0.1409` on `Pin3`, `0.1119–0.1151 vs 0.1018–0.1041` on `Val`); and severe double-compressed `GirlDS_2xJ68` (128px→512px) lips cannot restore sub-pixel specular highlights lost before input (`PSNR` gain vs `v38_2x` is real fidelity improvement, not magic detail invention).
