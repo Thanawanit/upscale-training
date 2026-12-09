@@ -50,6 +50,7 @@ from losses.xyether_losses import (
     Phase37CleanInkGANLoss,
     Phase38MildBokehLoss,
     Phase39Native4xDeBlurLoss,
+    Phase40CalibratedV40bcLoss,
     SNPatchGAN4x,
     VGGPerceptualLoss,
 )
@@ -238,6 +239,7 @@ def train_p23(args) -> None:
     is_p37 = args.loss_version >= 37
     is_p38 = args.loss_version >= 38
     is_p39 = args.loss_version >= 39
+    is_p40 = args.loss_version >= 40
     upscale = 4 if args.arch == "lineflow4x_resconv" else 2
     print(f"Phase {args.loss_version} Training | arch={args.arch} ({upscale}x) | device={device} | scratch_init={not resuming}")
     if device.type == "cuda":
@@ -416,8 +418,11 @@ def train_p23(args) -> None:
         freq_micro_rescue=(args.loss_version == 27 or args.loss_version == 28),
         unclipped=is_p29,
         native_4x=is_p39,
+        v40_rel_valley=is_p40,
     ).to(device)
-    if args.loss_version >= 39:
+    if args.loss_version >= 40:
+        criterion = Phase40CalibratedV40bcLoss().to(device)
+    elif args.loss_version >= 39:
         criterion = Phase39Native4xDeBlurLoss().to(device)
     elif args.loss_version >= 38:
         criterion = Phase38MildBokehLoss().to(device)
@@ -483,7 +488,12 @@ def train_p23(args) -> None:
         optimizer, build_lr_lambda(args.warmup_iters, args.total_iters, args.lr_g, min_lr=args.min_lr)
     )
     opt_d = (
-        torch.optim.AdamW(disc.parameters(), lr=args.lr_d, betas=(0.5, 0.999), weight_decay=1e-4)
+        torch.optim.AdamW(
+            disc.parameters(),
+            lr=args.lr_d,
+            betas=((0.9, 0.99) if is_p40 else (0.5, 0.999)),
+            weight_decay=1e-4,
+        )
         if disc is not None
         else None
     )
@@ -547,12 +557,21 @@ def train_p23(args) -> None:
                             pred_det = model(lr_b)
                     with torch.amp.autocast("cuda", enabled=False):
                         real_in = tar_b.float()
-                        fake_in_d = m_gan * pred_det.float().clamp(0.0, 1.0) + (1.0 - m_gan) * real_in
                         for p in disc.parameters():
                             p.requires_grad_(True)
-                        d_real = disc(real_in)
-                        d_fake = disc(fake_in_d)
-                        loss_d = 0.5 * ((d_real - 1.0) ** 2).mean() + 0.5 * (d_fake ** 2).mean()
+                        if is_p40:
+                            with torch.no_grad():
+                                span_g = (F.max_pool2d(real_in, 3, 1, 1) - (-F.max_pool2d(-real_in, 3, 1, 1))).max(dim=1, keepdim=True)[0]
+                                em_gan = ((span_g - 0.04) / 0.06).clamp(0.0, 1.0)
+                            d_real = disc(real_in)
+                            d_fake = disc(pred_det.detach().float().clamp(0.0, 1.0))
+                            w_d = F.interpolate(em_gan, size=d_real.shape[-2:], mode="bilinear", align_corners=False) + 0.15
+                            loss_d = 0.5 * ((((d_real - 1.0) ** 2) * w_d).mean() + ((d_fake ** 2) * w_d).mean())
+                        else:
+                            fake_in_d = m_gan * pred_det.float().clamp(0.0, 1.0) + (1.0 - m_gan) * real_in
+                            d_real = disc(real_in)
+                            d_fake = disc(fake_in_d)
+                            loss_d = 0.5 * ((d_real - 1.0) ** 2).mean() + 0.5 * (d_fake ** 2).mean()
                         opt_d.zero_grad(set_to_none=True)
                         loss_d.backward()
                         torch.nn.utils.clip_grad_norm_(disc.parameters(), 1.0)
@@ -629,8 +648,16 @@ def train_p23(args) -> None:
                             for p in disc.parameters():
                                 p.requires_grad_(False)
                             real_g = tar_b.float()
-                            fake_in_g = m_gan * pred_f.clamp(0.0, 1.0) + (1.0 - m_gan) * real_g
-                            l_gan = gan_w_cur * 0.5 * ((disc(fake_in_g) - 1.0) ** 2).mean()
+                            if is_p40:
+                                with torch.no_grad():
+                                    span_g = (F.max_pool2d(real_g, 3, 1, 1) - (-F.max_pool2d(-real_g, 3, 1, 1))).max(dim=1, keepdim=True)[0]
+                                    em_gan = ((span_g - 0.04) / 0.06).clamp(0.0, 1.0)
+                                d_g = disc(pred_f.clamp(0.0, 1.0))
+                                w_g = F.interpolate(em_gan, size=d_g.shape[-2:], mode="bilinear", align_corners=False)
+                                l_gan = gan_w_cur * ((((d_g - 1.0) ** 2) * w_g).sum() / w_g.sum().clamp_min(1.0))
+                            else:
+                                fake_in_g = m_gan * pred_f.clamp(0.0, 1.0) + (1.0 - m_gan) * real_g
+                                l_gan = gan_w_cur * 0.5 * ((disc(fake_in_g) - 1.0) ** 2).mean()
                             loss = loss + l_gan
                             metrics["l_gan"] = l_gan.item()
                             metrics["gw"] = gan_w_cur

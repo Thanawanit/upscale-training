@@ -1210,12 +1210,14 @@ class Phase23ZeroHaloAPISRTeacher(LumaGuidedAPISRTeacher):
         freq_micro_rescue: bool = False,
         unclipped: bool = False,
         native_4x: bool = False,
+        v40_rel_valley: bool = False,
     ):
         super().__init__(onnx_path=onnx_path)
         self.full_color_consolidation = full_color_consolidation
         self.freq_micro_rescue = freq_micro_rescue
         self.unclipped = unclipped
         self.native_4x = bool(native_4x)
+        self.v40_rel_valley = bool(v40_rel_valley)
 
     @torch.no_grad()
     def forward(self, hr_tensor: torch.Tensor):
@@ -1239,8 +1241,13 @@ class Phase23ZeroHaloAPISRTeacher(LumaGuidedAPISRTeacher):
 
             sp_hr = (F.max_pool2d(gt_t, 3, 1, 1) - (-F.max_pool2d(-gt_t, 3, 1, 1))).max(dim=1, keepdim=True)[0]
             y_hr = 0.299 * gt_t[:, 0:1] + 0.587 * gt_t[:, 1:2] + 0.114 * gt_t[:, 2:3]
-            valley = (F.avg_pool2d(y_hr, 7, 1, 3) - y_hr).clamp_min(0.0)
-            m_ink = torch.maximum(((sp_hr - 0.10) / 0.12).clamp(0.0, 1.0), ((valley - 0.05) / 0.07).clamp(0.0, 1.0))
+            if self.v40_rel_valley:
+                bg_hr = F.avg_pool2d(y_hr, 7, 1, 3)
+                rel_valley = (bg_hr - y_hr).clamp_min(0.0) / (bg_hr + 0.12)
+                m_ink = torch.maximum(((sp_hr - 0.08) / 0.10).clamp(0.0, 1.0), ((rel_valley - 0.07) / 0.10).clamp(0.0, 1.0))
+            else:
+                valley = (F.avg_pool2d(y_hr, 7, 1, 3) - y_hr).clamp_min(0.0)
+                m_ink = torch.maximum(((sp_hr - 0.10) / 0.12).clamp(0.0, 1.0), ((valley - 0.05) / 0.07).clamp(0.0, 1.0))
             tar_b = m_ink * ap_4x + (1.0 - m_ink) * gt_t
             return tar_b.clamp(0.0, 1.0).to(dtype=dtype), m_ink.to(dtype=dtype)
 
@@ -3343,6 +3350,213 @@ class Phase39Native4xDeBlurLoss(nn.Module):
             "l_hess": l_hess.item(),
             "l_ang": l_ang.item(),
             "l_chk": l_chk.item(),
+            "l_vgg": l_vgg.item(),
+        }
+        return total, logs
+
+
+class Phase40CalibratedV40bcLoss(nn.Module):
+    """
+    Phase 40 Calibrated `Loss_V40bc` verified in Colab Stage 3 Shootout:
+    - Low-freq 8x4 avg-pool DC anchor vs True HR (`w_lowfreq_dc=1.75`)
+    - LineArt-selective ink sharpening via replicate-padded Scharr (`w_sh_iso=7.80`) + dark ink depth (`w_ink_depth=0.50`)
+    - Smoothed Scharr directional angle (`w_ang=1.50`) & tangential continuity (`w_tan=1.80`)
+    - YCbCr chroma + chroma-gradient lock (`w_chroma=2.20`)
+    - Tight 3x3 halo clamp (`w_bh=2.00`), HR-gated 2x2+4x4 flat de-grid (`w_chk=2.20`), 4-dir Hessian (`w_hess=1.60`), VGG19[:28] (`w_vgg=0.80`)
+    """
+
+    def __init__(
+        self,
+        w_lowfreq_dc: float = 1.75,
+        w_l1: float = 0.55,
+        w_flat_hr: float = 1.40,
+        w_sh_iso: float = 7.80,
+        w_ink_depth: float = 0.50,
+        w_ang: float = 1.50,
+        w_tan: float = 1.80,
+        w_chroma: float = 2.20,
+        w_bh: float = 2.00,
+        w_chk: float = 2.20,
+        w_hess: float = 1.60,
+        w_vgg: float = 0.80,
+        dark_boost: float = 0.25,
+    ):
+        super().__init__()
+        self.w_lowfreq_dc = float(w_lowfreq_dc)
+        self.w_l1 = float(w_l1)
+        self.w_flat_hr = float(w_flat_hr)
+        self.w_sh_iso = float(w_sh_iso)
+        self.w_ink_depth = float(w_ink_depth)
+        self.w_ang = float(w_ang)
+        self.w_tan = float(w_tan)
+        self.w_chroma = float(w_chroma)
+        self.w_bh = float(w_bh)
+        self.w_chk = float(w_chk)
+        self.w_hess = float(w_hess)
+        self.w_vgg = float(w_vgg)
+        self.dark_boost = float(dark_boost)
+        self.vgg28 = None
+        self.register_buffer("mean", torch.tensor([0.485, 0.456, 0.406]).view(1, 3, 1, 1))
+        self.register_buffer("std", torch.tensor([0.229, 0.224, 0.225]).view(1, 3, 1, 1))
+        kx = torch.tensor([[-3.0, 0.0, 3.0], [-10.0, 0.0, 10.0], [-3.0, 0.0, 3.0]]).view(1, 1, 3, 3) / 16.0
+        ky = torch.tensor([[-3.0, -10.0, -3.0], [0.0, 0.0, 0.0], [3.0, 10.0, 3.0]]).view(1, 1, 3, 3) / 16.0
+        self.register_buffer("scharr_kx", kx)
+        self.register_buffer("scharr_ky", ky)
+
+    def _lazy_init_vgg28(self, device: torch.device) -> None:
+        if self.vgg28 is not None or self.w_vgg <= 0.0:
+            return
+        from torchvision.models import vgg19, VGG19_Weights
+
+        vgg = vgg19(weights=VGG19_Weights.IMAGENET1K_V1).features[:28].eval().to(device)
+        for p in vgg.parameters():
+            p.requires_grad_(False)
+        self.vgg28 = vgg
+
+    def _scharr_xy(self, x1ch: torch.Tensor):
+        xp = F.pad(x1ch, (1, 1, 1, 1), mode="replicate")
+        kx = self.scharr_kx.to(device=x1ch.device, dtype=x1ch.dtype)
+        ky = self.scharr_ky.to(device=x1ch.device, dtype=x1ch.dtype)
+        return F.conv2d(xp, kx), F.conv2d(xp, ky)
+
+    def forward(
+        self,
+        pred: torch.Tensor,
+        tar_b: torch.Tensor,
+        gt_b: torch.Tensor,
+        lr_b: torch.Tensor,
+        edge_zone: torch.Tensor = None,
+        regime: torch.Tensor = None,
+        warmstart_out: torch.Tensor = None,
+        warmstart_weight: float = 0.0,
+    ):
+        pf = pred.float().clamp(0.0, 1.0)
+        af = tar_b.float()
+        hrf = gt_b.float()
+
+        with torch.no_grad():
+            if edge_zone is not None:
+                m_ink = edge_zone.float()
+            else:
+                y_hr = 0.299 * hrf[:, 0:1] + 0.587 * hrf[:, 1:2] + 0.114 * hrf[:, 2:3]
+                bg_hr = F.avg_pool2d(y_hr, 7, 1, 3)
+                rel_valley = (bg_hr - y_hr).clamp_min(0.0) / (bg_hr + 0.12)
+                sp_hr = (F.max_pool2d(hrf, 3, 1, 1) - (-F.max_pool2d(-hrf, 3, 1, 1))).max(dim=1, keepdim=True)[0]
+                m_ink = torch.maximum(((sp_hr - 0.08) / 0.10).clamp(0.0, 1.0), ((rel_valley - 0.07) / 0.10).clamp(0.0, 1.0))
+
+            y_hyb = 0.299 * af[:, 0:1] + 0.587 * af[:, 1:2] + 0.114 * af[:, 2:3]
+            w_dark = 1.0 + self.dark_boost * (y_hyb < 0.25).float()
+            m_dark_ink = m_ink * ((F.avg_pool2d(y_hyb, 7, 1, 3) - y_hyb) > 0.04).float()
+
+            max3 = F.max_pool2d(af, 3, 1, 1)
+            min3 = -F.max_pool2d(-af, 3, 1, 1)
+            span = (max3 - min3).max(dim=1, keepdim=True)[0]
+            m_edge = ((span - 0.035) / 0.055).clamp(0.0, 1.0)
+
+            h00, h01, h10, h11 = hrf[:, :, 0::2, 0::2], hrf[:, :, 0::2, 1::2], hrf[:, :, 1::2, 0::2], hrf[:, :, 1::2, 1::2]
+            fm2_hr = (((h00 - h01).abs() + (h00 - h10).abs() + (h11 - h01).abs() + (h11 - h10).abs()) < 0.03).float()
+            h4x = (hrf[:, :, :, 1:] - hrf[:, :, :, :-1]).abs()
+            h4y = (hrf[:, :, 1:, :] - hrf[:, :, :-1, :]).abs()
+            fm4x_hr = (F.max_pool2d(h4x, 3, 1, 1) < 0.025).float()
+            fm4y_hr = (F.max_pool2d(h4y, 3, 1, 1) < 0.025).float()
+
+        y_pred = 0.299 * pf[:, 0:1] + 0.587 * pf[:, 1:2] + 0.114 * pf[:, 2:3]
+
+        l_lowfreq_dc = F.l1_loss(F.avg_pool2d(pf, 8, 4, 2), F.avg_pool2d(hrf, 8, 4, 2))
+        l_l1 = ((pf - af).abs() * w_dark).mean()
+        l_flat = ((pf - hrf).abs() * (1.0 - m_ink)).mean()
+
+        gpx, gpy = self._scharr_xy(y_pred)
+        with torch.no_grad():
+            gtx, gty = self._scharr_xy(y_hyb)
+            gt_mag = torch.sqrt(gtx ** 2 + gty ** 2 + 1e-6)
+        gp_mag = torch.sqrt(gpx ** 2 + gpy ** 2 + 1e-6)
+        l_sh_iso = (F.relu(gt_mag - gp_mag) * m_ink).mean()
+
+        l_ink_depth = (F.relu(y_pred - y_hyb - 0.008) * m_dark_ink).mean()
+
+        gspx, gspy = self._scharr_xy(F.avg_pool2d(y_pred, 3, 1, 1))
+        with torch.no_grad():
+            gstx, gsty = self._scharr_xy(F.avg_pool2d(y_hyb, 3, 1, 1))
+            gt_s_mag = torch.sqrt(gstx ** 2 + gsty ** 2 + 1e-6)
+            ew = ((gt_s_mag - 0.02) / 0.05).clamp(0.0, 1.0) * m_ink
+            tx = -gsty / (gt_s_mag + 1e-4)
+            ty = gstx / (gt_s_mag + 1e-4)
+            d_tan_t = gtx * tx + gty * ty
+        gp_s_mag = torch.sqrt(gspx ** 2 + gspy ** 2 + 1e-6)
+        cos_s = ((gspx * gstx + gspy * gsty) / (gp_s_mag * gt_s_mag + 1e-6)).clamp(-1.0, 1.0)
+        ew_sum = ew.sum().clamp_min(1.0)
+        l_ang = ((1.0 - cos_s) * ew).sum() / ew_sum
+        d_tan_p = gpx * tx + gpy * ty
+        l_tan = ((d_tan_p - d_tan_t).abs() * ew).sum() / ew_sum
+
+        cb_p = -0.168736 * pf[:, 0:1] - 0.331264 * pf[:, 1:2] + 0.5 * pf[:, 2:3]
+        cr_p = 0.5 * pf[:, 0:1] - 0.418688 * pf[:, 1:2] - 0.081312 * pf[:, 2:3]
+        with torch.no_grad():
+            cb_t = -0.168736 * af[:, 0:1] - 0.331264 * af[:, 1:2] + 0.5 * af[:, 2:3]
+            cr_t = 0.5 * af[:, 0:1] - 0.418688 * af[:, 1:2] - 0.081312 * af[:, 2:3]
+            cbtx, cbty = self._scharr_xy(cb_t)
+            crtx, crty = self._scharr_xy(cr_t)
+            cbt_mag = torch.sqrt(cbtx ** 2 + cbty ** 2 + 1e-6)
+            crt_mag = torch.sqrt(crtx ** 2 + crty ** 2 + 1e-6)
+        cbpx, cbpy = self._scharr_xy(cb_p)
+        crpx, crpy = self._scharr_xy(cr_p)
+        cbp_mag = torch.sqrt(cbpx ** 2 + cbpy ** 2 + 1e-6)
+        crp_mag = torch.sqrt(crpx ** 2 + crpy ** 2 + 1e-6)
+        l_chroma = 0.5 * ((cb_p - cb_t).abs().mean() + (cr_p - cr_t).abs().mean()) + 2.0 * 0.5 * (
+            ((cbp_mag - cbt_mag).abs() * m_ink).mean() + ((crp_mag - crt_mag).abs() * m_ink).mean()
+        )
+
+        l_bh = F.relu(pf - max3 - 0.004).mean()
+
+        c00, c01, c10, c11 = pf[:, :, 0::2, 0::2], pf[:, :, 0::2, 1::2], pf[:, :, 1::2, 0::2], pf[:, :, 1::2, 1::2]
+        l_chk2 = (((c00 - c01).abs() + (c00 - c10).abs() + (c11 - c01).abs() + (c11 - c10).abs()) * fm2_hr).mean()
+        p4x = (pf[:, :, :, 1:] - pf[:, :, :, :-1]).abs()
+        p4y = (pf[:, :, 1:, :] - pf[:, :, :-1, :]).abs()
+        l_chk4 = (p4x[:, :, :, 3::4] * fm4x_hr[:, :, :, 3::4]).mean() + (p4y[:, :, 3::4, :] * fm4y_hr[:, :, 3::4, :]).mean()
+        l_chk = l_chk2 + l_chk4
+
+        l_hess = (
+            Phase37CleanInkGANLoss._hess_4dir_1ch(pf[:, 0:1], af[:, 0:1], m_edge)
+            + Phase37CleanInkGANLoss._hess_4dir_1ch(pf[:, 1:2], af[:, 1:2], m_edge)
+            + Phase37CleanInkGANLoss._hess_4dir_1ch(pf[:, 2:3], af[:, 2:3], m_edge)
+        ) / 3.0
+
+        if self.w_vgg > 0.0:
+            self._lazy_init_vgg28(pf.device)
+            m_t = self.mean.to(pf.device)
+            s_t = self.std.to(pf.device)
+            with torch.amp.autocast("cuda", enabled=(pf.device.type == "cuda"), dtype=torch.float16):
+                l_vgg = F.l1_loss(self.vgg28((pf - m_t) / s_t), self.vgg28((af - m_t) / s_t)).float()
+        else:
+            l_vgg = pf.new_tensor(0.0)
+
+        total = (
+            self.w_lowfreq_dc * l_lowfreq_dc
+            + self.w_l1 * l_l1
+            + self.w_flat_hr * l_flat
+            + self.w_sh_iso * l_sh_iso
+            + self.w_ink_depth * l_ink_depth
+            + self.w_ang * l_ang
+            + self.w_tan * l_tan
+            + self.w_chroma * l_chroma
+            + self.w_bh * l_bh
+            + self.w_chk * l_chk
+            + self.w_hess * l_hess
+            + self.w_vgg * l_vgg
+        )
+        logs = {
+            "l_dc": l_lowfreq_dc.item(),
+            "l_l1": l_l1.item(),
+            "l_flat": l_flat.item(),
+            "l_sh": l_sh_iso.item(),
+            "l_ink": l_ink_depth.item(),
+            "l_ang": l_ang.item(),
+            "l_tan": l_tan.item(),
+            "l_chr": l_chroma.item(),
+            "l_bh": l_bh.item(),
+            "l_chk": l_chk.item(),
+            "l_hess": l_hess.item(),
             "l_vgg": l_vgg.item(),
         }
         return total, logs

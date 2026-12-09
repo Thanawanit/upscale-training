@@ -316,6 +316,8 @@ class AnimeOTFDataset(Dataset):
                     sig_lr = random.uniform(0.55, 1.65)
                     k = random.choice([3, 5])
                     lr_patch = cv2.GaussianBlur(lr_patch, (k, k), sig_lr)
+                if random.random() < 0.25:
+                    lr_patch = apply_yuv420(lr_patch)
                 lr_patch = apply_codec(lr_patch, 50, 82, webp_p=0.35)
                 if random.random() < 0.55:
                     lr_patch = apply_codec(lr_patch, 60, 82, webp_p=0.0)
